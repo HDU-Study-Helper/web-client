@@ -11,7 +11,7 @@ export class ApiError extends Error {
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 401) return '用户名或密码错误，或登录已过期，请重新登录。'
+    if (error.status === 401) return '账号或密码错误，或登录已过期，请重新登录。'
     if (error.code === 'auth_required' || error.code === 'auth_expired')
       return '平台登录已过期，请重新连接。'
     if (error.code === 'verification_required')

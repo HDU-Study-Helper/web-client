@@ -45,7 +45,7 @@ npm ci
 npm run dev
 ```
 
-访问 `http://localhost:5173`，使用管理员创建的 HAA 账号登录。没有内置账号、自助注册或默认密码。学校统一认证账号在向导第二步连接。
+访问 `http://localhost:5173`，点击「注册新账号」，填写邮箱、用户名和密码。注册后用邮箱登录，无需等验证邮件。旧账号仍可使用用户名。邮箱注册需配合同步升级的后端（数据库迁移 v21），内置 Mock Backend 仍仅提供模拟账号。学校统一认证账号在向导第二步连接。
 
 如后端在其他地址，复制 `.env.example` 为 `.env.local` 后设置 `HAA_API_TARGET`。Vite 将 `/api` 与 `/admin` 代理至后端。开发代理先校验写请求的浏览器 Origin 与网页 Host 一致，拒绝缺失或跨源的请求，再将上游 Host/Origin 转换为后端地址；后端仍负责 Session 和 CSRF 校验。若后端 `PUBLIC_ORIGIN` 与 `HAA_API_TARGET` 的 Origin 不同，设置 `HAA_BACKEND_ORIGIN` 与它一致，无需修改或重启后端。localhost 与 127.0.0.1 的浏览器会话不互通，请固定使用一个访问地址。
 

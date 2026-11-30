@@ -213,7 +213,7 @@ test('登录校验、密码显隐、角色菜单和安全退出', async ({ page 
   await expect(page.locator('#password')).toHaveAttribute('type', 'text')
   await page.getByRole('button', { name: '登录', exact: true }).click()
   const loginError = page.getByRole('alert')
-  await expect(loginError).toContainText('用户名或密码错误')
+  await expect(loginError).toContainText('账号或密码错误')
   await expectTextContrast(loginError)
   await page.getByLabel('密码', { exact: true }).fill('correct-password')
   await page.getByRole('button', { name: '登录', exact: true }).click()

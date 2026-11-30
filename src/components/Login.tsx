@@ -18,6 +18,18 @@ export default function Login({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [help, setHelp] = useState(false)
+  const [registering, setRegistering] = useState(false)
+  const [loginAccount, setLoginAccount] = useState('')
+  const [registrationMessage, setRegistrationMessage] = useState('')
+
+  function changeMode(register: boolean) {
+    setRegistering(register)
+    setError('')
+    setHelp(false)
+    setShowPassword(false)
+    setRegistrationMessage('')
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
@@ -26,9 +38,25 @@ export default function Login({
     setError('')
     setBusy(true)
     try {
+      const password = values.get('password')
+      if (registering) {
+        const email = String(values.get('email')).trim()
+        await api('/auth/register', {
+          method: 'POST',
+          body: { email, username: String(values.get('username')).trim(), password },
+          sessionCheck: false,
+        })
+        setLoginAccount(email)
+        changeMode(false)
+        setRegistrationMessage('账号已创建，请使用邮箱和密码登录。')
+        return
+      }
+      const account = String(values.get('account')).trim()
       const user = await api<User>('/auth/login', {
         method: 'POST',
-        body: { username: String(values.get('username')).trim(), password: values.get('password') },
+        body: account.includes('@')
+          ? { email: account, password }
+          : { username: account, password },
         sessionCheck: false,
       })
       form.reset()
@@ -66,34 +94,66 @@ export default function Login({
           </button>
         </div>
         <div className="login-form-wrap">
-          <h2>欢迎回来</h2>
-          <p className="login-subtitle">新的一天，从清晰的安排开始。</p>
-          {message && !error && <Notice>{message}</Notice>}
+          <h2>{registering ? '创建账号' : '欢迎回来'}</h2>
+          <p className="login-subtitle">
+            {registering ? '填写邮箱、用户名和密码即可注册。' : '新的一天，从清晰的安排开始。'}
+          </p>
+          {!registering && message && !error && !registrationMessage && <Notice>{message}</Notice>}
+          {registrationMessage && !error && <Notice tone="success">{registrationMessage}</Notice>}
           {help && (
             <Notice onClose={() => setHelp(false)}>
-              请使用管理员分配的 HAA
-              账号登录。如需创建账号或重置密码，请联系部署管理员。学校账号将在登录后的向导中连接。
+              注册后使用邮箱登录，旧账号也可继续使用用户名。如需重置密码，请联系管理员。学校账号可在登录后连接。
             </Notice>
           )}
-          <form className="login-form" onSubmit={submit} aria-busy={busy}>
-            <label htmlFor="username">账号</label>
+          <form
+            key={registering ? 'register' : 'login'}
+            className="login-form"
+            onSubmit={submit}
+            aria-busy={busy}
+          >
+            {registering && (
+              <>
+                <label htmlFor="email">邮箱</label>
+                <div className="input-with-icon">
+                  <UserRound size={18} />
+                  <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    maxLength={254}
+                    disabled={busy}
+                  />
+                </div>
+              </>
+            )}
+            <label htmlFor={registering ? 'username' : 'account'}>
+              {registering ? '用户名' : '账号'}
+            </label>
             <div className="input-with-icon">
               <UserRound size={18} />
               <input
-                id="username"
-                name="username"
+                id={registering ? 'username' : 'account'}
+                name={registering ? 'username' : 'account'}
+                defaultValue={registering ? '' : loginAccount}
                 autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
                 required
-                maxLength={32}
-                placeholder="请输入 HAA 账号"
+                minLength={registering ? 3 : undefined}
+                maxLength={registering ? 32 : 254}
+                placeholder={registering ? '3–32 位字母、数字或 ._-' : '请输入邮箱或原有用户名'}
                 disabled={busy}
               />
             </div>
             <div className="label-line">
               <label htmlFor="password">密码</label>
-              <button type="button" className="text-button" onClick={() => setHelp(true)}>
-                忘记密码？
-              </button>
+              {!registering && (
+                <button type="button" className="text-button" onClick={() => setHelp(true)}>
+                  忘记密码？
+                </button>
+              )}
             </div>
             <div className="input-with-icon">
               <LockKeyhole size={18} />
@@ -101,10 +161,10 @@ export default function Login({
                 id="password"
                 name="password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
+                autoComplete={registering ? 'new-password' : 'current-password'}
                 required
                 maxLength={72}
-                placeholder="请输入密码"
+                placeholder={registering ? '12–72 字节' : '请输入密码'}
                 disabled={busy}
               />
               <button
@@ -122,24 +182,36 @@ export default function Login({
               {busy ? (
                 <>
                   <Spinner />
-                  正在登录
+                  {registering ? '正在注册' : '正在登录'}
                 </>
               ) : (
                 <>
-                  登录 <ArrowRight size={18} />
+                  {registering ? '注册' : '登录'} <ArrowRight size={18} />
                 </>
               )}
             </button>
           </form>
-          <button className="button preview-entry" type="button" onClick={onPreview}>
+          <div className="login-separator">
+            <span />
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => changeMode(!registering)}
+            >
+              {registering ? '返回登录' : '注册新账号'} <ArrowRight size={14} />
+            </button>
+            <span />
+          </div>
+          <button
+            className="button preview-entry"
+            type="button"
+            onClick={onPreview}
+            disabled={busy}
+          >
             先体验工作台 <ArrowRight size={16} />
           </button>
           <p className="preview-entry-note">无需登录 · 本地示例数据</p>
-          <div className="login-separator">
-            <span />
-            第一次来到这里？
-            <span />
-          </div>
           <div className="first-time-note">
             <span className="note-dot" />
             <p>
