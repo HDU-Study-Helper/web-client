@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { ArrowUpRight, CheckCheck, Clock3, QrCode, RotateCw } from 'lucide-react'
-import { api, connectionPath, dwsPath, errorMessage, safeHTTPS } from '../api'
+import { api, ApiError, connectionPath, dwsPath, errorMessage, safeHTTPS } from '../api'
 import type { Connection, DWSAuth, PlatformAuth } from '../types'
 import { Modal, Notice, Spinner, type ModalHandle } from './UI'
 
@@ -41,6 +41,7 @@ export default function AuthDialog({
   const connectedCallback = useRef(onConnected)
   connectedCallback.current = onConnected
   const dws = source === 'dws'
+  const renewal = source === 'chaoxing' && existing !== undefined
   useEffect(() => {
     // This same-URL entry lets Back dismiss the dialog without consuming the page beneath it.
     const marker = `auth-${crypto.randomUUID()}`
@@ -109,11 +110,16 @@ export default function AuthDialog({
           })
           next = { connection: auth.connection_id, challenge: auth.id, auth }
         } else {
-          const data = await api<{ connection: Connection; auth: PlatformAuth }>(
-            `/platforms/${encodeURIComponent(source)}/auth`,
+          const data = await api<{ connection: Connection; auth: PlatformAuth; challenge_id?: string }>(
+            renewal && existing
+              ? `${connectionPath(existing.id)}/reauthorize`
+              : `/platforms/${encodeURIComponent(source)}/auth`,
             { method: 'POST', signal: controller.signal },
           )
-          next = { connection: data.connection.id, auth: data.auth }
+          if (renewal && (data.connection.id !== existing?.id || !data.challenge_id)) {
+            throw new Error('服务未返回原连接的续授权请求。')
+          }
+          next = { connection: data.connection.id, challenge: data.challenge_id, auth: data.auth }
         }
         if (disposed) return
         current.current = next
@@ -167,8 +173,10 @@ export default function AuthDialog({
         const auth = await api<PlatformAuth | DWSAuth>(
           dws
             ? `${dwsPath(value.connection)}/link/${encodeURIComponent(value.challenge!)}`
-            : `${connectionPath(value.connection)}/auth`,
-          { signal: controller.signal },
+            : renewal
+              ? `${connectionPath(value.connection)}/reauthorize/${encodeURIComponent(value.challenge!)}/poll`
+              : `${connectionPath(value.connection)}/auth`,
+          { method: renewal ? 'POST' : 'GET', signal: controller.signal },
         )
         if (disposed || paused.current) return
         const next = { ...value, auth }
@@ -181,12 +189,19 @@ export default function AuthDialog({
         await makeImage(auth)
         schedule(next)
       } catch (error) {
-        if (!disposed) setError(errorMessage(error))
+        if (!disposed) {
+          if (renewal && error instanceof ApiError && error.code === 'account_mismatch') {
+            current.current = undefined
+            setChallenge(undefined)
+            setImage('')
+          }
+          setError(errorMessage(error))
+        }
       }
     }
     void run()
     return dispose
-  }, [source, dws, existing?.id, retry])
+  }, [source, dws, renewal, existing?.id, retry])
   const auth = challenge?.auth
   const expires = auth ? Math.max(0, Math.ceil((Date.parse(auth.expires_at) - clock) / 1000)) : 0
   const terminal =
@@ -244,6 +259,11 @@ export default function AuthDialog({
             `${dwsPath(value.connection)}/link/${encodeURIComponent(value.challenge!)}`,
             { ...options, method: 'DELETE' },
           )
+        } else if (renewal) {
+          await api(`${connectionPath(value.connection)}/reauthorize/${encodeURIComponent(value.challenge!)}`, {
+            ...options,
+            method: 'DELETE',
+          })
         } else {
           // A lost poll response may already have activated this connection.
           const latest = await api<PlatformAuth>(

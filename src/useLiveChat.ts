@@ -1,7 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, errorMessage } from './api'
 
-export type LiveChatMessage = { id: string; role: 'user' | 'assistant'; text: string }
+export type TraceStep = {
+  run_id: string
+  role: string
+  workflow?: string
+  stage: string
+  tool?: string
+  label: string
+  model_calls: number
+  tool_calls: number
+  elapsed_ms: number
+  at: string
+}
+
+export type TurnTrace = {
+  turn_id: string
+  active: boolean
+  started_at: string
+  elapsed_ms: number
+  steps: TraceStep[]
+}
+
+export type ChatCard = Record<string, unknown>
+
+export type LiveChatMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  cards?: ChatCard[]
+  trace?: TurnTrace
+}
+
 export type Question = {
   id: string
   type: 'CHOICE' | 'TEXT_INPUT' | 'CONFIRM'
@@ -15,9 +45,11 @@ type Turn = {
   message: string
   question_id?: string
   state: 'running' | 'completed' | 'failed' | 'interrupted'
-  output?: { text?: string }
+  output?: { text?: string; cards?: ChatCard[] }
   error_code?: string
+  trace?: TurnTrace
 }
+
 type History = {
   turns: Turn[]
   pending_questions:
@@ -29,7 +61,10 @@ type History = {
         options?: Question['options'] | null
       }[]
     | null
+  active_trace?: TurnTrace | null
+  turn_traces?: Record<string, TurnTrace>
 }
+
 type Submission = {
   id: string
   text: string
@@ -40,19 +75,25 @@ type Submission = {
   uncertain?: boolean
   misses: number
 }
+
 type View = {
   messages: LiveChatMessage[]
   questions: Question[]
+  activeTrace?: TurnTrace
   busy: boolean
   error: string
   poll: boolean
+  tracePoll: boolean
 }
+
 type Session = {
   key: string
   controller: AbortController
   thread?: string
   turns: Turn[]
   questions: Question[]
+  activeTrace?: TurnTrace
+  traces: Record<string, TurnTrace>
   pending?: Submission
   hydrated: boolean
   writing: boolean
@@ -63,9 +104,18 @@ type Session = {
   notify: () => void
 }
 
-const emptyView: View = { messages: [], questions: [], busy: false, error: '', poll: false }
+const emptyView: View = {
+  messages: [],
+  questions: [],
+  activeTrace: undefined,
+  busy: false,
+  error: '',
+  poll: false,
+  tracePoll: false,
+}
 const readTimeout = 15_000
 const pollDelay = 2_000
+const tracePollDelay = 900
 const submissionTimeout = 600_000
 const reconcileAttempts = 3
 const uncertainError = '未能确认消息是否已提交。请刷新会话并检查结果，不要直接重发。'
@@ -113,7 +163,16 @@ function publish(session: Session) {
   for (const turn of session.turns) {
     messages.push({ id: `${turn.turn_id}:user`, role: 'user', text: turn.message })
     if (turn.state === 'completed' && typeof turn.output?.text === 'string') {
-      messages.push({ id: `${turn.turn_id}:assistant`, role: 'assistant', text: turn.output.text })
+      const cards = Array.isArray(turn.output.cards)
+        ? turn.output.cards.filter((c): c is ChatCard => Boolean(c) && typeof c === 'object')
+        : undefined
+      messages.push({
+        id: `${turn.turn_id}:assistant`,
+        role: 'assistant',
+        text: turn.output.text,
+        cards: cards?.length ? cards : undefined,
+        trace: turn.trace ?? session.traces[turn.turn_id],
+      })
     }
   }
   const pending = session.pending
@@ -123,16 +182,16 @@ function publish(session: Session) {
   session.publish({
     messages,
     questions: session.questions,
+    activeTrace: session.activeTrace,
     busy: busy(session),
     error: session.error,
     poll: !session.writing && !session.loading && (reconciling(pending) || running(session)),
+    tracePoll: Boolean(session.writing && session.thread),
   })
 }
 
 function matchingTurn(turns: Turn[], pending: Submission) {
   if (pending.turn) return turns.find((turn) => turn.turn_id === pending.turn?.turn_id)
-  // History does not expose request_id. Only correlate an otherwise unknown
-  // submission to a single matching turn not present before sending.
   const matches = turns.filter(
     (turn) =>
       !pending.before.has(turn.turn_id) &&
@@ -158,6 +217,8 @@ function setThread(session: Session, thread?: string) {
   session.thread = thread
   session.turns = []
   session.questions = []
+  session.activeTrace = undefined
+  session.traces = {}
   session.hydrated = true
   storeThread(session.key, thread)
 }
@@ -172,6 +233,28 @@ async function createThread(session: Session) {
     throw new Error('服务未返回有效的会话。')
   if (active(session)) setThread(session, value.thread_id)
   return value.thread_id
+}
+
+async function pollActiveTrace(session: Session) {
+  const thread = session.thread
+  if (!thread || !active(session) || !session.writing) return
+  const revision = session.revision
+  try {
+    const history = await api<History>(chatPath(thread), {
+      signal: session.controller.signal,
+      timeoutMs: 5_000,
+    })
+    if (!active(session) || session.revision !== revision || !session.writing) return
+    if (history?.active_trace) {
+      session.activeTrace = history.active_trace
+    }
+    if (history?.turn_traces) {
+      session.traces = { ...session.traces, ...history.turn_traces }
+    }
+    publish(session)
+  } catch {
+    /* Non-fatal: live trace polling never fails or retries the in-flight message. */
+  }
 }
 
 function refreshHistory(session: Session): Promise<void> {
@@ -206,6 +289,10 @@ function refreshHistory(session: Session): Promise<void> {
       const pending = session.pending
       session.turns = history.turns
       session.questions = questions
+      session.activeTrace = history.active_trace ?? undefined
+      if (history.turn_traces) {
+        session.traces = { ...session.traces, ...history.turn_traces }
+      }
       session.hydrated = true
       const stillRunning = running(session)
       session.error = turnError(session.turns.at(-1))
@@ -220,8 +307,6 @@ function refreshHistory(session: Session): Promise<void> {
           session.error = turn?.state === 'completed' ? '' : turnError(turn) || pending.error || ''
           settled = !stillRunning
         } else if (!stillRunning) {
-          // Keep an unresolved intent available for later manual reconciliation;
-          // stop short polling, but never treat a missing receipt as a rejection.
           pending.misses = Math.min(pending.misses + 1, reconcileAttempts)
           session.error = pending.error || uncertainError
         }
@@ -237,6 +322,8 @@ function refreshHistory(session: Session): Promise<void> {
         session.thread = undefined
         session.turns = []
         session.questions = []
+        session.activeTrace = undefined
+        session.traces = {}
         session.hydrated = true
         session.pending = undefined
         session.error = '此会话已不可用，可以开始新会话。'
@@ -273,6 +360,7 @@ async function submit(session: Session, pending: Submission) {
   try {
     const thread = session.thread ?? (await createThread(session))
     if (!active(session)) return
+    publish(session)
     try {
       const response = await api<Turn>(
         `${chatPath(thread)}/${pending.questionID ? 'answers' : 'messages'}`,
@@ -292,6 +380,10 @@ async function submit(session: Session, pending: Submission) {
       }
       if (active(session)) {
         pending.turn = response
+        if (response.trace) {
+          session.traces[response.turn_id] = response.trace
+        }
+        session.activeTrace = undefined
         session.turns = [
           ...session.turns.filter((turn) => turn.turn_id !== response.turn_id),
           response,
@@ -309,6 +401,7 @@ async function submit(session: Session, pending: Submission) {
   } finally {
     if (active(session)) {
       session.writing = false
+      session.activeTrace = undefined
       publish(session)
       if (session.pending) await refreshHistory(session)
     }
@@ -339,6 +432,7 @@ export function useLiveChat(
       thread,
       turns: [],
       questions: [],
+      traces: {},
       hydrated: !thread,
       writing: false,
       revision: 0,
@@ -371,11 +465,21 @@ export function useLiveChat(
     if (open) void refresh()
   }, [open, refresh])
   const view = enabled && snapshot?.key === key ? snapshot.view : emptyView
+
   useEffect(() => {
     if (!open || !view.poll) return
     const timer = setTimeout(() => void refresh(), pollDelay)
     return () => clearTimeout(timer)
   }, [open, refresh, view])
+
+  useEffect(() => {
+    if (!open || !view.tracePoll) return
+    const timer = setInterval(() => {
+      const session = sessionRef.current
+      if (session && session.key === key) void pollActiveTrace(session)
+    }, tracePollDelay)
+    return () => clearInterval(timer)
+  }, [open, view.tracePoll, key])
 
   const send = useCallback(
     (text: string, questionID?: string): boolean => {
@@ -388,8 +492,6 @@ export function useLiveChat(
       }
       if (questionID && !session.questions.some((question) => question.id === questionID))
         return false
-      // A duplicate click/resubmission must not turn a missing receipt into a
-      // second action. Refresh or move to a new conversation instead.
       if (session.pending?.text === text && session.pending.questionID === questionID) {
         void refreshHistory(session)
         return false
@@ -406,6 +508,7 @@ export function useLiveChat(
       }
       session.pending = pending
       session.writing = true
+      session.activeTrace = undefined
       session.error = ''
       publish(session)
       void submit(session, pending)
@@ -417,10 +520,10 @@ export function useLiveChat(
   const newThread = useCallback(async (): Promise<boolean> => {
     const session = sessionRef.current
     if (!enabled || !session || session.key !== key || session.writing) return false
-    // Switching the pointer is not a DELETE and does not resend anything on the old thread.
     session.revision++
     session.loading = undefined
     session.writing = true
+    session.activeTrace = undefined
     session.error = ''
     publish(session)
     try {
@@ -437,6 +540,6 @@ export function useLiveChat(
     }
   }, [enabled, key])
 
-  const { messages, questions, busy: isBusy, error } = view
-  return { messages, questions, busy: isBusy, error, send, newThread, refresh }
+  const { messages, questions, activeTrace, busy: isBusy, error } = view
+  return { messages, questions, activeTrace, busy: isBusy, error, send, newThread, refresh }
 }

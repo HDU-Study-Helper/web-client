@@ -601,6 +601,9 @@ export default function Wizard({
                       {platforms.map((platform) => {
                         const isDws = platform.id === 'dws',
                           connection = isDws ? dws : activeConnection(connections, platform.id)
+                        const expiredChaoxing = platform.id === 'chaoxing' && connections.some(
+                          (c) => c.source === platform.id && c.enabled && c.state === 'expired',
+                        )
                         const unavailable = isDws
                           ? !!errors.dws
                           : !!errors.sources ||
@@ -657,7 +660,9 @@ export default function Wizard({
                                   disabled={loading || unavailable}
                                   onClick={() => setAuth(platform.id)}
                                 >
-                                  连接{platform.name === '中国大学 MOOC' ? ' MOOC' : platform.name}{' '}
+                                  {expiredChaoxing
+                                    ? '重新授权'
+                                    : `连接${platform.name === '中国大学 MOOC' ? ' MOOC' : platform.name}`}{' '}
                                   <ArrowUpRight size={16} />
                                 </button>
                               )}
@@ -993,7 +998,13 @@ export default function Wizard({
         <AuthDialog
           source={auth}
           name={platforms.find((platform) => platform.id === auth)?.name || auth}
-          existing={auth === 'dws' ? dwsConnections.find((c) => c.enabled) : undefined}
+          existing={auth === 'dws'
+            ? dwsConnections.find((c) => c.enabled)
+            : auth === 'chaoxing'
+              ? activeConnection(connections, auth) ?? connections.find(
+                  (c) => c.source === auth && c.enabled && c.state === 'expired',
+                )
+              : undefined}
           onClose={() => {
             setAuth(undefined)
             void refresh()

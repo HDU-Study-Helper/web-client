@@ -27,8 +27,11 @@ import {
   Layers3,
   LogOut,
   Eraser,
+  Plus,
+  RefreshCw,
   Send,
   Settings2,
+  Shield,
   Target,
   TrendingUp,
   UserRound,
@@ -49,15 +52,29 @@ import {
 import PixelComputer from './PixelComputer'
 import NotificationPreview from './NotificationPreview'
 import LiveNotifications from './LiveNotifications'
-import { LiveOfferingDetail, ScheduleDetail, TodoDetail } from './LiveDetails'
+import { CreateScheduleModal, LiveOfferingDetail, ScheduleDetail, TodoDetail } from './LiveDetails'
+import {
+  ChatCardList,
+  FormattedMessageText,
+  LiveTracePanel,
+  MessageTraceToggle,
+} from './LiveChatWidgets'
 import { LiveCourses, LiveTimeLine, LiveToday, LiveTodos } from './LiveWorkspacePanels'
-import { dateKey, schedulesOn, useWorkspaceData, type Offering, type PublicTodo, type ScheduleEntry } from '../useWorkspaceData'
-import { useLiveChat } from '../useLiveChat'
+import AdminConsole from './AdminConsole'
+import { addDay, dateKey, schedulesOn, useWorkspaceData, type Offering, type PublicTodo, type ScheduleEntry } from '../useWorkspaceData'
+import { useLiveChat, type ChatCard, type TurnTrace } from '../useLiveChat'
 import { loadDraft } from '../setup'
 import { Brand, Modal, Notice, type ModalHandle } from './UI'
 
-type Page = 'home' | 'schedule' | 'profile'
-type Message = { id: number | string; role: 'user' | 'assistant'; text: string; sources?: string[] }
+type Page = 'home' | 'schedule' | 'profile' | 'admin'
+type Message = {
+  id: number | string
+  role: 'user' | 'assistant'
+  text: string
+  sources?: string[]
+  cards?: ChatCard[]
+  trace?: TurnTrace
+}
 type ChatAnchor = { x: number; y: number }
 type ChatMorph = {
   launcherWidth: number
@@ -70,6 +87,8 @@ type LauncherDragState = DragState & { startX: number; startY: number; moved: bo
 const questionIcons = { calendar: CalendarDays, book: BookOpen, trend: TrendingUp, target: Target }
 const liveQuestions = [
   { id: 'todos', icon: 'calendar', text: '有哪些未完成待办？', prompt: '请查看我的公开待办，只列出已记录的未完成事项。' },
+  { id: 'schedule', icon: 'trend', text: '今明两天有什么安排？', prompt: '请查看我今天和明天的日程安排，告诉我需要注意的时间点。' },
+  { id: 'homework', icon: 'target', text: '核查近期课程作业', prompt: '请结合我已记录的课程与待办，梳理近期即将截止的作业与任务。' },
   { id: 'explain', icon: 'book', text: '解释一个概念', prompt: '请用日常生活中的例子解释定积分，不要改动我的数据。' },
 ]
 const navigation = [
@@ -152,6 +171,8 @@ export default function Workspace({
   const [offering, setOffering] = useState<Offering>()
   const [selectedTodo, setSelectedTodo] = useState<PublicTodo>()
   const [selectedSchedule, setSelectedSchedule] = useState<ScheduleEntry>()
+  const [creatingSchedule, setCreatingSchedule] = useState(false)
+  const [queuedPrompt, setQueuedPrompt] = useState('')
   const [choiceText, setChoiceText] = useState<Record<string, string>>({})
   const refreshWorkspace = useCallback(() => setRevision(n => n + 1), [])
   const today = dateKey(clock)
@@ -272,12 +293,19 @@ export default function Workspace({
     window.scrollTo({ top: 0, behavior: 'instant' })
     if (page === 'home') document.getElementById('dashboard')?.scrollTo({ top: 0, behavior: 'instant' })
     pageHeadingRefs.current[page]?.focus({ preventScroll: true })
-    setPageAnnouncement(`已切换到${navigation.find((item) => item.id === page)?.label}`)
+    const label = page === 'admin' ? '管理控制台' : navigation.find((item) => item.id === page)?.label
+    setPageAnnouncement(`已切换到${label}`)
   }, [page])
   useEffect(() => {
     const el = conversationRef.current
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [messages, replying, chatOpen])
+  }, [messages, replying, chat.activeTrace, chatOpen])
+  useEffect(() => {
+    if (!queuedPrompt || !chatOpen || replying) return
+    const prompt = queuedPrompt
+    setQueuedPrompt('')
+    send(prompt)
+  }, [queuedPrompt, chatOpen, replying])
   useLayoutEffect(() => {
     if (!chatOpen) return
     const launcher = chatLauncherRef.current
@@ -605,6 +633,17 @@ export default function Workspace({
     if (!preview || messages.length || pendingReply.current) setConfirmClear(true)
     else inputRef.current?.focus()
   }
+  function askAssistant(prompt: string) {
+    setOffering(undefined)
+    setSelectedTodo(undefined)
+    setSelectedSchedule(undefined)
+    openChat()
+    setQueuedPrompt(prompt)
+  }
+  const sampleSchedule = live.schedules.data?.[0]
+  const defaultYear = sampleSchedule?.academic_year || draft.academicYear || Number(today.slice(0, 4))
+  const defaultTerm = sampleSchedule?.term || draft.term || 1
+  const defaultWeek = sampleSchedule?.teaching_week || 1
 
   return (
     <div className={`study-os ${page === 'home' ? 'is-home' : ''} ${timelineFull ? 'show-tlfull' : ''} ${snapping ? 'assistant-snapping' : ''}`}>
@@ -637,6 +676,16 @@ export default function Workspace({
               <span>{label}</span>
             </button>
           ))}
+          {!preview && user.role === 'admin' && (
+            <button
+              onClick={() => navigate('admin')}
+              className={page === 'admin' ? 'active' : ''}
+              aria-current={page === 'admin' ? 'page' : undefined}
+            >
+              <Shield size={19} strokeWidth={1.8} />
+              <span>管理</span>
+            </button>
+          )}
         </nav>
         <div className="os-system">
           <span className="system-state">
@@ -696,6 +745,19 @@ export default function Workspace({
           <Module
             title="学业总览"
             className="overview-module"
+            action={
+              !preview ? (
+                <button
+                  type="button"
+                  className="module-action"
+                  onClick={refreshWorkspace}
+                  aria-label="刷新工作台数据"
+                  title="刷新工作台数据"
+                >
+                  <RefreshCw size={15} />
+                </button>
+              ) : undefined
+            }
           >
             <div className="overview-grid">
               {[
@@ -934,7 +996,11 @@ export default function Workspace({
                         </>
                       )}
                     </div>
-                    <div className="message-body">{m.text}</div>
+                    <div className="message-body">
+                      {m.role === 'assistant' ? <FormattedMessageText text={m.text} /> : m.text}
+                    </div>
+                    {!!m.cards?.length && <ChatCardList cards={m.cards} />}
+                    {m.role === 'assistant' && m.trace && <MessageTraceToggle trace={m.trace} />}
                     {!!m.sources?.length && (
                       <div className="message-sources">
                         {m.sources.map((source) => (
@@ -948,12 +1014,16 @@ export default function Workspace({
                   </article>
                 ))}
                 {replying && (
-                  <div className="typing-indicator" role="status">
-                    <span />
-                    <span />
-                    <span />
-                    <small>正在整理思路…</small>
-                  </div>
+                  preview ? (
+                    <div className="typing-indicator" role="status">
+                      <span />
+                      <span />
+                      <span />
+                      <small>正在整理思路…</small>
+                    </div>
+                  ) : (
+                    <LiveTracePanel trace={chat.activeTrace} />
+                  )
                 )}
               </div>
             )}
@@ -1035,7 +1105,19 @@ export default function Workspace({
                 className="pixel-type"
                 tabIndex={-1}
               >日程</h1>
-              <span className="local-page-badge">{preview ? `示例快照 · ${academicSnapshot.date}` : '当前账号'}</span>
+              <div className="standalone-title-actions">
+                <span className="local-page-badge">{preview ? `示例快照 · ${academicSnapshot.date}` : '当前账号'}</span>
+                {!preview && (
+                  <button
+                    type="button"
+                    className="button button-primary button-compact"
+                    onClick={() => setCreatingSchedule(true)}
+                  >
+                    <Plus size={14} />
+                    新增日程
+                  </button>
+                )}
+              </div>
             </header>
             <div className="schedule-composition">
             <div className="schedule-primary">
@@ -1152,6 +1234,19 @@ export default function Workspace({
                   <ArrowUpRight size={14} />
                 </button>
               </div>
+              {!preview && user.role === 'admin' && (
+                <div className="preference-row">
+                  <div>
+                    <strong>管理控制台</strong>
+                    <p>统一管理模型提供商、五角色智能体、定时采集任务、学业归档策略与系统用户。</p>
+                  </div>
+                  <button type="button" className="text-button" onClick={() => navigate('admin')}>
+                    <Shield size={16} />
+                    打开控制台
+                    <ArrowUpRight size={14} />
+                  </button>
+                </div>
+              )}
             </Module>
             {preview ? <NotificationPreview /> : <LiveNotifications revision={revision} onSettled={refreshWorkspace} />}
             {notice && <Notice tone="error">{notice}</Notice>}
@@ -1168,6 +1263,15 @@ export default function Workspace({
             </div>
             </div>
           </section>
+        )}
+        {page === 'admin' && !preview && user.role === 'admin' && (
+          <AdminConsole
+            currentUserId={user.id}
+            headingRef={(heading) => {
+              pageHeadingRefs.current.admin = heading
+            }}
+            onBack={() => navigate('home')}
+          />
         )}
       </main>
       <button
@@ -1204,9 +1308,39 @@ export default function Workspace({
           </div>
         </Modal>
       )}
-      {offering && <LiveOfferingDetail offering={offering} onClose={() => setOffering(undefined)} />}
-      {selectedTodo && <TodoDetail todo={selectedTodo} onClose={() => setSelectedTodo(undefined)} />}
-      {selectedSchedule && <ScheduleDetail item={selectedSchedule} onClose={() => setSelectedSchedule(undefined)} />}
+      {offering && (
+        <LiveOfferingDetail
+          offering={offering}
+          onClose={() => setOffering(undefined)}
+          onAsk={askAssistant}
+        />
+      )}
+      {selectedTodo && (
+        <TodoDetail
+          todo={selectedTodo}
+          onClose={() => setSelectedTodo(undefined)}
+          onChanged={refreshWorkspace}
+          onAsk={askAssistant}
+        />
+      )}
+      {selectedSchedule && (
+        <ScheduleDetail
+          item={selectedSchedule}
+          onClose={() => setSelectedSchedule(undefined)}
+          onChanged={refreshWorkspace}
+          onAsk={askAssistant}
+        />
+      )}
+      {creatingSchedule && (
+        <CreateScheduleModal
+          defaultDate={addDay(today, selectedDay)}
+          defaultYear={defaultYear}
+          defaultTerm={defaultTerm}
+          defaultWeek={defaultWeek}
+          onClose={() => setCreatingSchedule(false)}
+          onCreated={refreshWorkspace}
+        />
+      )}
       {course && (
         <Modal title={`${course.name} / ${course.task}`} closeHandleRef={courseModalRef} onClose={() => setCourse(undefined)} descriptionId={courseDescriptionId} initialFocusRef={courseActionRef}>
           <div className="course-detail">

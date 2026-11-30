@@ -1,4 +1,6 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
+import { CheckCheck, MessageSquare, Plus, Trash2 } from 'lucide-react'
+import { api, errorMessage } from '../api'
 import {
   localDateTime,
   platformLabel,
@@ -34,9 +36,11 @@ export function ResourceState({
 export function LiveOfferingDetail({
   offering,
   onClose,
+  onAsk,
 }: {
   offering: Offering
   onClose: () => void
+  onAsk?: (prompt: string) => void
 }) {
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState('')
@@ -51,6 +55,18 @@ export function LiveOfferingDetail({
       <p className="detail-note">
         课程归档于 {localDateTime(offering.observed_at)} · 平台未提供统一课程进度
       </p>
+      {onAsk && (
+        <div className="modal-actions inline-start">
+          <button
+            type="button"
+            className="button button-primary"
+            onClick={() => onAsk(`请帮我总结「${offering.name}」目前的课程进度和近期作业要求。`)}
+          >
+            <MessageSquare size={15} />
+            让助手总结课程
+          </button>
+        </div>
+      )}
       <h3>课程归档</h3>
       <ResourceState
         resource={items}
@@ -88,10 +104,21 @@ export function LiveOfferingDetail({
                 </span>
               </button>
               {selected === item.item_id && (
-                <div className="live-body">
+                <div className="live-body live-item-expanded">
                   {deadline && <p>来源截止时间：{deadline}</p>}
                   {item.status && item.status !== 'unknown' && <p>归档状态：{item.status}</p>}
                   <p>{item.text || '没有可展示的归档正文。'}</p>
+                  {onAsk && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() =>
+                        onAsk(`请核实「${offering.name}」的「${item.title}」要求、截止时间及需要注意的变化。`)
+                      }
+                    >
+                      <MessageSquare size={13} /> 请助手核查此项
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -126,7 +153,32 @@ export function LiveOfferingDetail({
   )
 }
 
-export function TodoDetail({ todo, onClose }: { todo: PublicTodo; onClose: () => void }) {
+export function TodoDetail({
+  todo,
+  onClose,
+  onChanged,
+  onAsk,
+}: {
+  todo: PublicTodo
+  onClose: () => void
+  onChanged?: () => void
+  onAsk?: (prompt: string) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function markComplete() {
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/chat/todos/${encodeURIComponent(todo.id)}/complete`, { method: 'POST' })
+      onChanged?.()
+      onClose()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <Modal title={todo.input.title} onClose={onClose}>
       <p>
@@ -134,19 +186,280 @@ export function TodoDetail({ todo, onClose }: { todo: PublicTodo; onClose: () =>
         {todo.input.due_at ? `截止 ${localDateTime(todo.input.due_at)}` : '未记录截止时间'}
       </p>
       <p className="live-body">{todo.input.body || '暂无待办补充说明。'}</p>
+      {error && <Notice tone="error">{error}</Notice>}
+      <div className="modal-actions">
+        {todo.status !== 'complete' && (
+          <button
+            type="button"
+            className="button button-primary"
+            disabled={busy}
+            onClick={() => void markComplete()}
+          >
+            <CheckCheck size={15} />
+            {busy ? '正在标记…' : '标记为已完成'}
+          </button>
+        )}
+        {onAsk && (
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={busy}
+            onClick={() => onAsk(`请帮我核查待办「${todo.input.title}」的具体要求，并建议完成安排。`)}
+          >
+            <MessageSquare size={15} />
+            请助手协助
+          </button>
+        )}
+      </div>
     </Modal>
   )
 }
 
-export function ScheduleDetail({ item, onClose }: { item: ScheduleEntry; onClose: () => void }) {
+export function ScheduleDetail({
+  item,
+  onClose,
+  onChanged,
+  onAsk,
+}: {
+  item: ScheduleEntry
+  onClose: () => void
+  onChanged?: () => void
+  onAsk?: (prompt: string) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [error, setError] = useState('')
   const source =
     item.source === 'TIMETABLE' ? '教务课表' : item.source === 'AGENT' ? '助手创建' : '用户日程'
+  const completed = item.event_status === 'COMPLETED'
+
+  async function toggleComplete() {
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/schedules/${encodeURIComponent(item.id)}`, {
+        method: 'PATCH',
+        body: { mode: 'TEMPORARY', event_status: completed ? 'INCOMPLETE' : 'COMPLETED' },
+      })
+      onChanged?.()
+      onClose()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeSchedule() {
+    setBusy(true)
+    setError('')
+    try {
+      await api(`/schedules/${encodeURIComponent(item.id)}`, { method: 'DELETE' })
+      onChanged?.()
+      onClose()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <Modal title={item.title} onClose={onClose}>
       <p>
         {localDateTime(item.start_time)} 至 {localDateTime(item.end_time)} · {source}
+        {item.event_status ? ` · ${completed ? '已完成' : '未完成'}` : ''}
       </p>
+      {item.academic_year > 0 && (
+        <p className="detail-note">
+          {item.academic_year} 学年 · 第 {item.term} 学期 · 第 {item.teaching_week} 教学周
+        </p>
+      )}
       <p className="live-body">{item.details || '暂无补充说明。'}</p>
+      {error && <Notice tone="error">{error}</Notice>}
+      <div className="modal-actions">
+        <button
+          type="button"
+          className="button button-primary"
+          disabled={busy}
+          onClick={() => void toggleComplete()}
+        >
+          <CheckCheck size={15} />
+          {completed ? '标为未完成' : '标记已完成'}
+        </button>
+        {onAsk && (
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={busy}
+            onClick={() => onAsk(`围绕日程「${item.title}」，帮我看看有没有相关的课前准备或作业。`)}
+          >
+            <MessageSquare size={15} />
+            问问助手
+          </button>
+        )}
+        {!confirmDelete ? (
+          <button
+            type="button"
+            className="button button-secondary"
+            disabled={busy}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 size={15} />
+            删除
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="button button-danger"
+            disabled={busy}
+            onClick={() => void removeSchedule()}
+          >
+            确认删除此日程
+          </button>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+export function CreateScheduleModal({
+  defaultDate,
+  defaultYear,
+  defaultTerm,
+  defaultWeek,
+  onClose,
+  onCreated,
+}: {
+  defaultDate: string
+  defaultYear: number
+  defaultTerm: number
+  defaultWeek: number
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const [title, setTitle] = useState('')
+  const [date, setDate] = useState(defaultDate)
+  const [start, setStart] = useState('19:00')
+  const [end, setEnd] = useState('20:30')
+  const [year, setYear] = useState(String(defaultYear))
+  const [term, setTerm] = useState(String(defaultTerm))
+  const [week, setWeek] = useState(String(defaultWeek))
+  const [details, setDetails] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!title.trim()) return setError('请填写日程标题。')
+    const startTime = `${date}T${start}:00+08:00`
+    const endTime = `${date}T${end}:00+08:00`
+    if (Date.parse(endTime) <= Date.parse(startTime)) {
+      return setError('结束时间必须晚于开始时间。')
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await api('/schedules', {
+        method: 'POST',
+        body: {
+          academic_year: Number(year),
+          term: Number(term),
+          teaching_week: Number(week),
+          start_time: startTime,
+          end_time: endTime,
+          title: title.trim(),
+          details: details.trim(),
+        },
+      })
+      onCreated()
+      onClose()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title="新增个人日程" onClose={onClose}>
+      <form className="schedule-create-form" onSubmit={(e) => void submit(e)}>
+        <label>
+          日程标题
+          <input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={200}
+            required
+            placeholder="例如：工科数分第三章习题复习"
+          />
+        </label>
+        <div className="schedule-form-row">
+          <label>
+            日期
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+          </label>
+          <label>
+            开始时间
+            <input type="time" value={start} onChange={(e) => setStart(e.target.value)} required />
+          </label>
+          <label>
+            结束时间
+            <input type="time" value={end} onChange={(e) => setEnd(e.target.value)} required />
+          </label>
+        </div>
+        <div className="schedule-form-row">
+          <label>
+            学年
+            <input
+              type="number"
+              min={2000}
+              max={2100}
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+              required
+            />
+          </label>
+          <label>
+            学期
+            <select value={term} onChange={(e) => setTerm(e.target.value)}>
+              <option value="1">第 1 学期</option>
+              <option value="2">第 2 学期</option>
+            </select>
+          </label>
+          <label>
+            教学周
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={week}
+              onChange={(e) => setWeek(e.target.value)}
+              required
+            />
+          </label>
+        </div>
+        <label>
+          备注说明（可选）
+          <textarea
+            rows={3}
+            value={details}
+            onChange={(e) => setDetails(e.target.value)}
+            maxLength={2000}
+            placeholder="地点、准备材料或复习目标…"
+          />
+        </label>
+        {error && <Notice tone="error">{error}</Notice>}
+        <div className="modal-actions">
+          <button type="button" className="button button-secondary" onClick={onClose} disabled={busy}>
+            取消
+          </button>
+          <button type="submit" className="button button-primary" disabled={busy}>
+            <Plus size={15} />
+            {busy ? '正在保存…' : '保存日程'}
+          </button>
+        </div>
+      </form>
     </Modal>
   )
 }

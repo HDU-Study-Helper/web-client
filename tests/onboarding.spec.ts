@@ -70,12 +70,16 @@ async function fixture(
   options: {
     authenticated?: boolean
     activeSchool?: boolean
+    expiredChaoxing?: boolean
     activeDws?: boolean
     role?: string
   } = {},
 ) {
   let authenticated = options.authenticated || false
   let platformConnections = options.activeSchool ? [school] : []
+  if (options.expiredChaoxing) {
+    platformConnections.push({ ...school, id: 'cx-existing', source: 'chaoxing', state: 'expired' })
+  }
   let dwsConnections = options.activeDws ? [dws] : []
   let savedGroups = [{ id: 'retained', name: '已有课程群' }]
   const requests: {
@@ -573,10 +577,63 @@ test('扫码轮询网络失败后继续原授权，关闭时不误断开已成�
   expect(state.requests.filter((r) => r.path === '/platforms/chaoxing/auth')).toHaveLength(1)
   expect(state.requests.filter((r) => r.method === 'DELETE')).toHaveLength(0)
 
-  // On a second challenge, the close action may discover that authorization already succeeded.
+  const renewal = '/platforms/connections/cx-fixture/reauthorize'
+  await page.route(`**/api/v1${renewal}`, (route) => route.fulfill({
+    json: {
+      connection: { id: 'cx-fixture' },
+      challenge_id: 'renewal-fixture',
+      auth: { status: 'pending', expires_at: new Date(Date.now() + 120000).toISOString(), qr_url: 'https://example.com/official-login' },
+    },
+  }))
+  await page.route(`**/api/v1${renewal}/renewal-fixture`, (route) => route.fulfill({ status: 204 }))
   await page.getByRole('button', { name: '重新授权', exact: true }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('link', { name: /打开学习通官方授权页/ })).toBeVisible()
+  const cancelled = page.waitForRequest((r) => r.method() === 'DELETE' && new URL(r.url()).pathname === `/api/v1${renewal}/renewal-fixture`)
   await page.getByRole('button', { name: '关闭弹窗' }).click()
+  await cancelled
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(state.requests.filter((r) => r.path === '/platforms/chaoxing/auth')).toHaveLength(1)
   expect(state.requests.filter((r) => r.method === 'DELETE')).toHaveLength(0)
+})
+
+test('学习通授权过期后用原连接续授权并在账号不一致时重新扫码', async ({ page }) => {
+  const state = await fixture(page, { authenticated: true, expiredChaoxing: true })
+  const path = '/platforms/connections/cx-existing/reauthorize'
+  let attempts = 0
+  const polls: string[] = []
+  await page.route(`**/api/v1${path}`, (route) => {
+    expect(route.request().method()).toBe('POST')
+    return route.fulfill({
+      json: {
+        connection: { id: 'cx-existing' },
+        challenge_id: `renewal-${++attempts}`,
+        auth: {
+          status: 'pending',
+          expires_at: new Date(Date.now() + 120000).toISOString(),
+          poll_after_ms: 2000,
+        },
+      },
+    })
+  })
+  await page.route(`**/api/v1${path}/*/poll`, (route) => {
+    expect(route.request().method()).toBe('POST')
+    const requestPath = new URL(route.request().url()).pathname
+    polls.push(requestPath)
+    if (requestPath.endsWith('/renewal-1/poll')) {
+      return route.fulfill({
+        status: 409,
+        json: { error: { code: 'account_mismatch', message: '请使用原先连接的学习通账号扫码。' } },
+      })
+    }
+    return route.fulfill({ json: { status: 'authorized' } })
+  })
+  await page.goto('/')
+  await expect(page.getByText('授权已过期', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重新授权', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('请使用原先连接的学习通账号扫码。')
+  await page.getByRole('button', { name: '重新获取', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(attempts).toBe(2)
+  expect(polls).toEqual([`/api/v1${path}/renewal-1/poll`, `/api/v1${path}/renewal-2/poll`])
+  expect(state.requests.filter((r) => r.path === '/platforms/chaoxing/auth')).toHaveLength(0)
 })
