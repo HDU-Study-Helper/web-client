@@ -296,7 +296,7 @@ export default function LiveNotifications({
         {questions.map((item) => (
           <button
             type="button"
-            className="notification-item"
+            className="notification-item is-question"
             key={`question:${item.question_id}`}
             onClick={() => {
               setDraft('')

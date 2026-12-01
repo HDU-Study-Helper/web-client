@@ -110,6 +110,12 @@ test('signed-in workspace reads real endpoints and keeps ChA and ChB replies sep
         result: { status: 'COMPLETED', summary: '已处理后台问题' },
       })
     }
+    if (path === '/chat/threads' && method === 'GET')
+      return json({
+        items: turns.length
+          ? [{ thread_id: 'live-thread', created_at: '2026-11-30T10:00:00Z', updated_at: '2026-11-30T10:01:00Z', title: '查一下课程', turn_count: turns.length }]
+          : [],
+      })
     if (path === '/chat/threads' && method === 'POST')
       return json({ thread_id: 'live-thread' }, 201)
     if (path === '/chat/threads/live-thread')
@@ -157,33 +163,37 @@ test('signed-in workspace reads real endpoints and keeps ChA and ChB replies sep
   await expect(page.getByRole('button', { name: '真实课表条目' })).toBeVisible()
   await expect(page.getByRole('button', { name: /真实待办/ })).toBeVisible()
   await expect(page.getByText('本地示例快照', { exact: false })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '查看真实课程详情' })).toHaveCount(1)
-  await expect(page.getByText('停采班的教师')).toHaveCount(0)
-  await page.getByRole('button', { name: '查看真实课程详情' }).click()
-  await expect(page.getByRole('button', { name: /真实课程资料/ })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '打开学习助手' }).click()
+  await expect(page.getByText('平台课程归档')).toHaveCount(0)
+  await expect(page.locator('.dashboard-docked')).toBeVisible()
+  await expect(page.locator('.assistant-launcher')).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: '历史对话列表' })).toBeVisible()
   await page.getByLabel('向学习助手提问').fill('查一下课程')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.getByText('对话里的追问')).toBeVisible()
   await page.reload()
-  await page.getByRole('button', { name: '打开学习助手' }).click()
   await page.getByRole('button', { name: '选周五' }).click()
   await expect(page.getByText('已接续原任务。')).toBeVisible()
   expect(
     calls.find((call) => call.path === '/chat/threads/live-thread/answers')?.body,
   ).toMatchObject({ question_id: 'chat-q', message: '选周五' })
   expect(calls.filter((call) => call.path.endsWith('/messages'))).toHaveLength(1)
-  await page.getByRole('button', { name: '关闭学习助手' }).click()
-  await page.getByRole('button', { name: '我的', exact: true }).click()
+  await page.getByRole('button', { name: '信息', exact: true }).click()
   await page.getByRole('button', { name: /真实通知/ }).click()
   await expect(page.getByText('通知正文')).toBeVisible()
   await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.getByRole('button', { name: /后台确认问题/ }).click()
   await page.getByRole('button', { name: '认识这条通知' }).click()
   await expect
     .poll(() => calls.find((call) => call.path === '/chat/silent-questions/silent-q/answers')?.body)
     .toMatchObject({ source_key: 'source-q', answer: 'yes' })
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('tab', { name: /平台课程/ }).click()
+  await expect(page.getByRole('button', { name: '查看真实课程详情' })).toHaveCount(1)
+  await expect(page.getByText('停采班的教师')).toHaveCount(0)
+  await page.getByRole('button', { name: '查看真实课程详情' }).click()
+  await expect(page.getByRole('button', { name: /真实课程资料/ })).toBeVisible()
 })
 
 test('demo view remains separate and never requests live workspace data', async ({ page }) => {
@@ -207,6 +217,7 @@ test('live workspace supports execution trace, chat cards, todo completion, and 
     )
   })
   let todoStatus: 'open' | 'complete' = 'open'
+  let oldThreadDeleted = false
   let schedules = [
     {
       id: 'slot-1',
@@ -298,6 +309,18 @@ test('live workspace supports execution trace, chat cards, todo completion, and 
     }
     if (path === '/chat/notices') return json({ items: [], next_offset: 0 })
     if (path === '/chat/silent-questions') return json({ items: [] })
+    if (path === '/chat/threads' && method === 'GET')
+      return json({
+        items: oldThreadDeleted
+          ? []
+          : [{ thread_id: 'th-old', created_at: '2026-11-28T09:00:00Z', updated_at: '2026-11-28T09:05:00Z', title: '上周复习计划', turn_count: 2 }],
+      })
+    if (path === '/chat/threads/th-old' && method === 'DELETE') {
+      oldThreadDeleted = true
+      return route.fulfill({ status: 204, body: '' })
+    }
+    if (path === '/chat/threads/th-old' && method === 'GET')
+      return json({ turns: [], pending_questions: [] })
     if (path === '/chat/threads' && method === 'POST')
       return json({ thread_id: 'th-trace' }, 201)
     if (path === '/chat/threads/th-trace' && method === 'GET')
@@ -327,15 +350,22 @@ test('live workspace supports execution trace, chat cards, todo completion, and 
   await page.getByRole('button', { name: '标记为已完成' }).click()
   await expect(page.getByText('暂无未完成的公开待办。')).toBeVisible()
 
-  // 2. Create a schedule on the Schedule page
-  await page.getByRole('button', { name: '日程', exact: true }).click()
+  // 2. Create a schedule on the Info page & inspect completed todo column
+  await page.getByRole('button', { name: '信息', exact: true }).click()
   await page.getByRole('button', { name: '新增日程' }).click()
   await page.getByLabel('日程标题').fill('晚间复习高数')
   await page.getByRole('button', { name: '保存日程' }).click()
   await expect(page.getByRole('button', { name: '晚间复习高数' })).toBeVisible()
+  await page.getByRole('button', { name: /已完成/ }).click()
+  await expect(page.getByRole('button', { name: /第三章作业/ })).toBeVisible()
 
-  // 3. Chat displays bold text, structured card, and collapsible execution trace
-  await page.getByRole('button', { name: '打开学习助手' }).click()
+  // 3. Return to Home docked chat and verify thread history, delete thread, bold text, structured card, and trace
+  await page.getByRole('button', { name: '主页', exact: true }).click()
+  await expect(page.getByText('上周复习计划')).toBeVisible()
+  await page.getByRole('button', { name: '删除对话 上周复习计划' }).click()
+  await page.getByRole('button', { name: '确认删除' }).click()
+  await expect(page.getByText('上周复习计划')).toHaveCount(0)
+  await page.getByRole('button', { name: '新对话' }).click()
   await page.getByLabel('向学习助手提问').fill('查一下数分作业')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect(page.locator('.message-body strong', { hasText: '第三章作业' })).toBeVisible()
@@ -345,7 +375,7 @@ test('live workspace supports execution trace, chat cards, todo completion, and 
   await expect(page.getByText('课程执行助手 · 工科数分：查询课程归档记录')).toBeVisible()
 })
 
-test('admin sees unified Admin Console with agents, tasks, academic policy, and users tabs', async ({ page }) => {
+test('admin workspace keeps frontend student-only and links to standalone /admin console', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem(
       'haa:setup:v1:live-admin',
@@ -353,69 +383,28 @@ test('admin sees unified Admin Console with agents, tasks, academic policy, and 
     )
   })
 
-  let providerVersion = 25
   await page.route('**/api/v1/**', async (route) => {
     const req = route.request()
     const url = new URL(req.url())
     const path = url.pathname.replace('/api/v1', '')
-    const method = req.method()
-    const body = req.postDataJSON()
     const json = (data: unknown, status = 200) => route.fulfill({ status, json: data })
 
     if (path === '/auth/me')
       return json({ id: 'live-admin', username: 'admin', display_name: '系统管理员', role: 'admin' })
     if (path === '/schedules') return json({ items: [], next_offset: 0 })
-    if (path === '/academic/collection-policy' && method === 'GET')
-      return json({ version: 2, excluded: [{ course_ref: 'cx:blocked', source: 'chaoxing', course_name: '屏蔽测试课' }] })
-    if (path === '/academic/collection-policy' && method === 'PUT')
-      return json({ version: 3, excluded: (body.excluded_course_refs || []).map((r: string) => ({ course_ref: r })) })
-    if (path === '/academic/offerings')
-      return json({ items: [{ id: 'o1', source: 'mooc', course_ref: 'mooc:ai', name: '人工智能与数字科技', teacher: '林菲' }] })
-    if (path === '/academic/items')
-      return json({ items: [{ id: 'i1', source: 'mooc', course_name: '人工智能与数字科技', kind: 'assignment', title: '第1章单元测试', deadline_at: '2026-12-25T15:30:00Z' }] })
+    if (path === '/academic/collection-policy') return json({ version: 1, excluded: [] })
+    if (path === '/academic/offerings') return json({ items: [] })
     if (path === '/chat/todos') return json({ items: [] })
     if (path === '/chat/notices') return json({ items: [], next_offset: 0 })
     if (path === '/chat/silent-questions') return json({ items: [] })
-    if (path === '/agents/settings' && method === 'GET')
-      return json({
-        version: providerVersion,
-        default_provider: 'qwen-maas',
-        providers: [{ name: 'qwen-maas', base_url: 'https://example.invalid', default_model: 'qwen3.7-flash', timeout_seconds: 240, max_concurrent: 16, retries: 2, has_api_key: true }],
-      })
-    if (path === '/agents/settings' && method === 'PUT') {
-      providerVersion += 1
-      return json({ ...body, version: providerVersion })
-    }
-    if (path === '/agents/instances')
-      return json({ items: [{ id: 'ag-worker', name: 'Worker', agent_type: 'worker', status: 'enabled', enabled_tools: ['data_query'], limits: { max_concurrent: 16 } }] })
-    if (path === '/agents/workflows')
-      return json({ items: [{ id: 'wf-1', name: '人工智能与数字科技课程跟踪', status: 'active', version: 2 }] })
-    if (path === '/agents/instances/ag-worker/runs')
-      return json({ items: [{ run_id: 'run-abcdef1234', status: 'succeeded', duration_ms: 9840, model_calls: 2, tool_calls: 0, usage: { prompt_tokens: 39017, completion_tokens: 1191 }, output_corrections: [] }] })
-    if (path === '/agents/instances/ag-worker/memories')
-      return json({ items: [{ id: 'm1', title: '课程考核说明', summary: '11 项单元测试 12 月 25 日截止', visibility: 'PRI', kind: 'BASE' }] })
-    if (path === '/tasks/')
-      return json({ items: [{ id: 'sync-all', name: '全平台学业同步', enabled: true, running: false, pending: false, interval_seconds: 1800, runs: 12 }] })
-    if (path === '/control/')
-      return json({ mode: 'controlled', counts: { succeeded: 5 }, batches: [{ id: 'batch-1234567890', status: 'succeeded', source: 'chaoxing' }] })
-    if (path === '/users' && method === 'GET')
-      return json({ items: [{ id: 'live-admin', username: 'admin', display_name: '系统管理员', role: 'admin', disabled: false }, { id: 'stu-1', username: 'test', display_name: '测试学生', role: 'user', disabled: false }] })
-    throw new Error(`Unexpected API ${method} ${path}`)
+    if (path === '/chat/threads' && req.method() === 'GET') return json({ items: [] })
+    throw new Error(`Unexpected API ${req.method()} ${path}`)
   })
 
   await page.goto('/')
-  await page.getByRole('button', { name: '管理', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '管理控制台' })).toBeVisible()
-  await expect(page.getByText('qwen3.7-flash', { exact: true })).toBeVisible()
-  await expect(page.getByText('9.8s')).toBeVisible()
-  await expect(page.getByText('人工智能与数字科技课程跟踪')).toBeVisible()
-
-  await page.getByRole('tab', { name: '调度与批次' }).click()
-  await expect(page.getByText('全平台学业同步')).toBeVisible()
-
-  await page.getByRole('tab', { name: '学业归档与策略' }).click()
-  await expect(page.getByText('第1章单元测试')).toBeVisible()
-
-  await page.getByRole('tab', { name: '用户管理' }).click()
-  await expect(page.getByText('测试学生')).toBeVisible()
+  await expect(page.getByRole('button', { name: '管理', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '我的', exact: true }).click()
+  const adminLink = page.getByRole('link', { name: /进入 \/admin/ })
+  await expect(adminLink).toBeVisible()
+  await expect(adminLink).toHaveAttribute('href', '/admin')
 })

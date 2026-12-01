@@ -179,6 +179,15 @@ async function fixture(
           ? { items: [{ id: 'second', name: '实验课程群' }], has_more: false }
           : { items: [{ id: 'first', name: '班级通知群' }], has_more: true, next_cursor: 'page2' },
       )
+    if (path === '/onboarding/complete' && method === 'POST')
+      return json({
+        state: 'syncing',
+        syncing: true,
+        sync_failed: false,
+        refresh_paused: true,
+        first_run: { state: 'not_started' },
+        message: '正在为你自动拉取已连接平台信息，完成后将自动运行首轮整理',
+      }, 202)
     if (path === '/platforms/connections/jwxt-fixture/sync')
       return json({
         academic_year: 2026,
@@ -343,13 +352,13 @@ test('完整向导：钉钉授权、保留旧群、分页选群、教务连接�
       ],
     },
   })
+  const onboarding = state.requests.find((r) => r.path === '/onboarding/complete' && r.method === 'POST')
+  expect(onboarding?.body).toEqual({ academic_year: 2026, term: 1 })
+  await expect(page.getByText(/全局定时刷新当前保持暂停/)).toBeVisible()
   await page.getByRole('button', { name: '进入学业工作台' }).click()
-  await expect(page.getByRole('button', { name: '打开学习助手' })).toBeVisible()
-  await page.getByRole('button', { name: '打开学习助手' }).click()
   await expect(page.getByRole('region', { name: 'Academic Assistant 对话区域' })).toBeVisible()
-  await page.getByRole('button', { name: '关闭学习助手' }).click()
   await page.reload()
-  await expect(page.getByRole('button', { name: '打开学习助手' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Academic Assistant 对话区域' })).toBeVisible()
   await page.getByRole('button', { name: '我的', exact: true }).click()
   await page.getByRole('button', { name: '查看设置' }).click()
   await expect(page.getByText('时间表就绪，新学期见。')).toBeVisible()

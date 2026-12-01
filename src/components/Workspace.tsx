@@ -2,40 +2,40 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import {
-  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Bell,
   BookOpen,
   CalendarDays,
   CheckCheck,
-  ChevronDown,
   CircleAlert,
   ClipboardCheck,
   Clock3,
   CornerDownLeft,
-  GripHorizontal,
-  House,
-  Layers3,
-  LogOut,
   Eraser,
+  House,
+  Inbox,
+  Layers3,
+  LayoutGrid,
+  LogOut,
+  MessageSquare,
+  MessageSquarePlus,
+  PanelLeft,
   Plus,
   RefreshCw,
   Send,
   Settings2,
   Shield,
   Target,
+  Trash2,
   TrendingUp,
   UserRound,
-  X,
 } from 'lucide-react'
 import type { User } from '../types'
 import {
@@ -45,28 +45,36 @@ import {
   courses,
   mockReply,
   schedule,
-  scheduleDays,
   suggestedQuestions,
   type MockCourse,
 } from '../data/mock'
 import PixelComputer from './PixelComputer'
 import NotificationPreview from './NotificationPreview'
 import LiveNotifications from './LiveNotifications'
-import { CreateScheduleModal, LiveOfferingDetail, ScheduleDetail, TodoDetail } from './LiveDetails'
+import ScheduleDatePicker, { monthWindow } from './ScheduleDatePicker'
+import { CreateScheduleModal, LiveOfferingDetail, ResourceState, ScheduleDetail, TodoDetail } from './LiveDetails'
 import {
   ChatCardList,
   FormattedMessageText,
   LiveTracePanel,
   MessageTraceToggle,
 } from './LiveChatWidgets'
-import { LiveCourses, LiveTimeLine, LiveToday, LiveTodos } from './LiveWorkspacePanels'
-import AdminConsole from './AdminConsole'
-import { addDay, dateKey, schedulesOn, useWorkspaceData, type Offering, type PublicTodo, type ScheduleEntry } from '../useWorkspaceData'
+import { LiveCourses, LiveScheduleList, LiveToday, LiveTodos } from './LiveWorkspacePanels'
+import {
+  dateKey,
+  dateLabel,
+  schedulesOn,
+  useScheduleRange,
+  useWorkspaceData,
+  type Offering,
+  type PublicTodo,
+  type ScheduleEntry,
+} from '../useWorkspaceData'
 import { useLiveChat, type ChatCard, type TurnTrace } from '../useLiveChat'
 import { loadDraft } from '../setup'
 import { Brand, Modal, Notice, type ModalHandle } from './UI'
 
-type Page = 'home' | 'schedule' | 'profile' | 'admin'
+type Page = 'home' | 'schedule' | 'profile'
 type Message = {
   id: number | string
   role: 'user' | 'assistant'
@@ -75,15 +83,22 @@ type Message = {
   cards?: ChatCard[]
   trace?: TurnTrace
 }
-type ChatAnchor = { x: number; y: number }
-type ChatMorph = {
-  launcherWidth: number
-  launcherHeight: number
-  panelWidth: number
-  panelHeight: number
+type DemoThread = {
+  id: string
+  title: string
+  updatedAt: string
+  messages: Message[]
 }
-type DragState = { pointerId: number; offsetX: number; offsetY: number }
-type LauncherDragState = DragState & { startX: number; startY: number; moved: boolean }
+function formatThreadTime(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
 const questionIcons = { calendar: CalendarDays, book: BookOpen, trend: TrendingUp, target: Target }
 const liveQuestions = [
   { id: 'todos', icon: 'calendar', text: '有哪些未完成待办？', prompt: '请查看我的公开待办，只列出已记录的未完成事项。' },
@@ -93,7 +108,7 @@ const liveQuestions = [
 ]
 const navigation = [
   { id: 'home', label: '主页', icon: House },
-  { id: 'schedule', label: '日程', icon: CalendarDays },
+  { id: 'schedule', label: '信息', icon: Inbox },
   { id: 'profile', label: '我的', icon: UserRound },
 ] as const
 
@@ -161,14 +176,18 @@ export default function Workspace({
   const previousPage = useRef<Page>('home')
   const navigationVersion = useRef(0)
   const [clock, setClock] = useState(() => new Date())
-  const [expanded, setExpanded] = useState(false)
   const [course, setCourse] = useState<MockCourse>()
-  const [demoMessages, setMessages] = useState<Message[]>([])
+  const [demoThreads, setDemoThreads] = useState<DemoThread[]>(() => [
+    { id: 'demo-1', title: '当前对话', updatedAt: new Date().toISOString(), messages: [] },
+  ])
+  const [activeDemoId, setActiveDemoId] = useState('demo-1')
+  const [historyOpen, setHistoryOpen] = useState(() => !window.matchMedia('(max-width: 1180px)').matches)
   const [input, setInput] = useState('')
   const [demoReplying, setReplying] = useState(false)
-  const [chatOpen, setChatOpen] = useState(false)
   const [revision, setRevision] = useState(0)
   const [offering, setOffering] = useState<Offering>()
+  const [infoRightTab, setInfoRightTab] = useState<'inbox' | 'courses'>('inbox')
+  const [todoFilter, setTodoFilter] = useState<'open' | 'complete' | 'all'>('open')
   const [selectedTodo, setSelectedTodo] = useState<PublicTodo>()
   const [selectedSchedule, setSelectedSchedule] = useState<ScheduleEntry>()
   const [creatingSchedule, setCreatingSchedule] = useState(false)
@@ -176,69 +195,68 @@ export default function Workspace({
   const [choiceText, setChoiceText] = useState<Record<string, string>>({})
   const refreshWorkspace = useCallback(() => setRevision(n => n + 1), [])
   const today = dateKey(clock)
+  const effectiveToday = preview ? academicSnapshot.date : today
+  const [selectedDate, setSelectedDate] = useState(() => (preview ? academicSnapshot.date : dateKey(new Date())))
+  const [calMonth, setCalMonth] = useState(() => {
+    const [y, m] = (preview ? academicSnapshot.date : dateKey(new Date())).split('-').map(Number)
+    return { year: y || 2026, month: m || 1 }
+  })
+  const handleCalMonthChange = useCallback((year: number, month: number) => {
+    setCalMonth((prev) => (prev.year === year && prev.month === month ? prev : { year, month }))
+  }, [])
   const live = useWorkspaceData(!preview, today, revision)
-  const chat = useLiveChat(user.id, !preview, chatOpen, refreshWorkspace)
-  const messages: Message[] = preview ? demoMessages : chat.messages
+  const calWin = monthWindow(calMonth.year, calMonth.month)
+  const monthSchedules = useScheduleRange(
+    !preview && page === 'schedule',
+    calWin.from,
+    calWin.to,
+    revision,
+  )
+  const mergedSchedules: ScheduleEntry[] | undefined =
+    live.schedules.data || monthSchedules.data
+      ? Array.from(
+          new Map(
+            [...(monthSchedules.data ?? []), ...(live.schedules.data ?? [])].map((s) => [s.id, s]),
+          ).values(),
+        )
+      : undefined
+  const scheduleResource = {
+    data: mergedSchedules,
+    loading: live.schedules.loading && monthSchedules.loading,
+    error: live.schedules.error || monthSchedules.error,
+    reload: () => {
+      live.schedules.reload()
+      monthSchedules.reload()
+    },
+  }
+  const countSchedulesOn = useCallback(
+    (day: string) => {
+      if (preview) return day === academicSnapshot.date ? schedule.length : 0
+      return schedulesOn(mergedSchedules, day).length
+    },
+    [preview, mergedSchedules],
+  )
+  const selectedDayItems = preview ? [] : schedulesOn(mergedSchedules, selectedDate)
+  const chat = useLiveChat(user.id, !preview, page === 'home', refreshWorkspace)
+  const activeDemoThread = demoThreads.find((t) => t.id === activeDemoId) ?? demoThreads[0]
+  const messages: Message[] = preview ? (activeDemoThread?.messages ?? []) : chat.messages
   const replying = preview ? demoReplying : chat.busy
   const draft = loadDraft(user.id)
   const term = preview ? academicSnapshot.semester : draft.monday ? `${draft.academicYear} 学年 · 第 ${draft.term} 学期` : '学期未在本机设置'
   const metric = (value: number | undefined) => value === undefined ? '—' : String(value).padStart(2, '0')
-  const [chatClosing, setChatClosing] = useState(false)
-  const [chatReady, setChatReady] = useState(false)
-  const [chatMorph, setChatMorph] = useState<ChatMorph>()
-  const [snapping, setSnapping] = useState(false)
-  const manualPanelPlacement = useRef(false)
-  const snapTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  function edgeAnchor(anchor: ChatAnchor, width: number, height: number): ChatAnchor {
-    const next = { x: Math.min(Math.max(width + 12, anchor.x), window.innerWidth - 12), y: Math.min(Math.max(height + 12, anchor.y), window.innerHeight - 12) }
-    if (window.matchMedia('(max-width: 760px)').matches) return next
-    const distances = [next.x - width - 12, window.innerWidth - 12 - next.x, next.y - height - 12, window.innerHeight - 12 - next.y]
-    const edge = distances.indexOf(Math.min(...distances))
-    if (edge === 0) next.x = width + 12
-    if (edge === 1) next.x = window.innerWidth - 12
-    if (edge === 2) next.y = height + 12
-    if (edge === 3) next.y = window.innerHeight - 12
-    return next
-  }
-  function snapToEdge() {
-    if (window.matchMedia('(max-width: 760px)').matches) return
-    const launcher = chatLauncherRef.current
-    if (!launcher) return
-    clearTimeout(snapTimer.current)
-    setSnapping(true)
-    setChatAnchor(current => current ? edgeAnchor(current, launcher.offsetWidth, launcher.offsetHeight) : current)
-    snapTimer.current = setTimeout(() => setSnapping(false), 280)
-  }
-  useEffect(() => () => clearTimeout(snapTimer.current), [])
-  const [positionKey] = useState(() => `haa:assistant-position:v1:${user.id}:${window.matchMedia('(max-width: 760px)').matches ? 'mobile' : 'desktop'}`)
-  const [chatAnchor, setChatAnchor] = useState<ChatAnchor | undefined>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(positionKey) || 'null')
-      if (!saved || !Number.isFinite(saved.x) || !Number.isFinite(saved.y) || !Number.isFinite(saved.width) || !Number.isFinite(saved.height) || saved.width <= 0 || saved.height <= 0) return
-      return { x: saved.x * window.innerWidth / saved.width, y: saved.y * window.innerHeight / saved.height }
-    } catch { return undefined }
-  })
-  useEffect(() => {
-    if (!chatAnchor) return
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(positionKey, JSON.stringify({ ...chatAnchor, width: window.innerWidth, height: window.innerHeight }))
-      } catch { /* Storage may be disabled or full; dragging must remain usable. */ }
-    }, 150)
-    return () => window.clearTimeout(timer)
-  }, [chatAnchor, positionKey])
-  const [chatPlacement, setChatPlacement] = useState<{ right: number; bottom: number }>()
   const [notice, setNotice] = useState('')
   const [reminders, setReminders] = useState(true)
-  const [selectedDay, setSelectedDay] = useState(0)
-  const [chatSession, setChatSession] = useState(0)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [deletingThread, setDeletingThread] = useState<{ id: string; title: string } | null>(null)
   const courseDescriptionId = useId()
   const clearDescriptionId = useId()
+  const deleteThreadDescriptionId = useId()
   const courseModalRef = useRef<ModalHandle>(null)
   const clearModalRef = useRef<ModalHandle>(null)
+  const deleteThreadModalRef = useRef<ModalHandle>(null)
   const courseActionRef = useRef<HTMLButtonElement>(null)
   const keepChatRef = useRef<HTMLButtonElement>(null)
+  const cancelDeleteThreadRef = useRef<HTMLButtonElement>(null)
   const focusNewChat = useRef(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
@@ -248,13 +266,6 @@ export default function Workspace({
     }
   }, [confirmClear])
   const conversationRef = useRef<HTMLDivElement>(null)
-  const chatWindowRef = useRef<HTMLElement>(null)
-  const chatLauncherRef = useRef<HTMLButtonElement>(null)
-  const restoreChatFocus = useRef(false)
-  const suppressLauncherClick = useRef(false)
-  const dragState = useRef<DragState | undefined>(undefined)
-  const launcherDragState = useRef<LauncherDragState | undefined>(undefined)
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const replyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pendingReply = useRef(false)
   const nextId = useRef(0)
@@ -283,7 +294,6 @@ export default function Workspace({
     const timer = setInterval(() => setClock(new Date()), 30_000)
     return () => {
       clearInterval(timer)
-      clearTimeout(closeTimer.current)
       clearTimeout(replyTimer.current)
     }
   }, [])
@@ -293,303 +303,31 @@ export default function Workspace({
     window.scrollTo({ top: 0, behavior: 'instant' })
     if (page === 'home') document.getElementById('dashboard')?.scrollTo({ top: 0, behavior: 'instant' })
     pageHeadingRefs.current[page]?.focus({ preventScroll: true })
-    const label = page === 'admin' ? '管理控制台' : navigation.find((item) => item.id === page)?.label
+    const label = navigation.find((item) => item.id === page)?.label
     setPageAnnouncement(`已切换到${label}`)
   }, [page])
   useEffect(() => {
     const el = conversationRef.current
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [messages, replying, chat.activeTrace, chatOpen])
+  }, [messages, replying, chat.activeTrace, page])
   useEffect(() => {
-    if (!queuedPrompt || !chatOpen || replying) return
+    if (!queuedPrompt || page !== 'home' || replying) return
     const prompt = queuedPrompt
     setQueuedPrompt('')
     send(prompt)
-  }, [queuedPrompt, chatOpen, replying])
-  useLayoutEffect(() => {
-    if (!chatOpen) return
-    const launcher = chatLauncherRef.current
-    const panel = chatWindowRef.current
-    if (!launcher || !panel) return
-    const launcherRect = launcher.getBoundingClientRect()
-    setChatMorph({
-      launcherWidth: launcherRect.width,
-      launcherHeight: launcherRect.height,
-      panelWidth: panel.offsetWidth,
-      panelHeight: panel.offsetHeight,
-    })
-    const place = () => {
-      if (window.matchMedia('(max-width: 760px)').matches) return
-      if (manualPanelPlacement.current) {
-        if (dragState.current) return
-        setChatPlacement(current => current ? {
-          right: Math.max(12, Math.min(current.right, window.innerWidth - panel.offsetWidth - 12)),
-          bottom: Math.max(12, Math.min(current.bottom, window.innerHeight - panel.offsetHeight - 12)),
-        } : current)
-        return
-      }
-      const origin = chatLauncherRef.current!.getBoundingClientRect()
-      const width = panel.offsetWidth
-      const height = Math.min(panel.offsetHeight, window.innerHeight - 24)
-      // Keep the launcher in place. Prefer downward expansion when there is not enough room above.
-      const verticalCenter = (origin.top + origin.bottom) / 2 - height / 2
-      const onSide = origin.left <= 13 || origin.right >= window.innerWidth - 13
-      const top = onSide
-        ? Math.max(12, Math.min(verticalCenter, window.innerHeight - height - 12))
-        : origin.bottom - height >= 12 ? origin.bottom - height : Math.min(origin.top, window.innerHeight - height - 12)
-      const center = (origin.left + origin.right) / 2
-      // Expand to both sides first; use the side with room only near an edge.
-      const centered = center - width / 2
-      const preferredLeft = centered >= 12 && centered + width <= window.innerWidth - 12
-        ? centered
-        : origin.left + width <= window.innerWidth - 12 ? origin.left : origin.right - width
-      const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - width - 12))
-      const next = { right: window.innerWidth - left - width, bottom: window.innerHeight - Math.max(12, top) - height }
-      setChatPlacement((current) => current?.right === next.right && current?.bottom === next.bottom ? current : next)
-    }
-    place()
-    window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
-  }, [chatOpen, chatAnchor, chatSession])
-  useEffect(() => {
-    const version = navigationVersion.current
-    if (!chatOpen) {
-      if (!restoreChatFocus.current) return
-      restoreChatFocus.current = false
-      const frame = requestAnimationFrame(() => {
-        if (version === navigationVersion.current) chatLauncherRef.current?.focus()
-      })
-      return () => cancelAnimationFrame(frame)
-    }
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    let revealTimer: ReturnType<typeof setTimeout> | undefined
-    let focusTimer: ReturnType<typeof setTimeout> | undefined
-    if (reduceMotion) {
-      setChatReady(true)
-      inputRef.current?.focus({ preventScroll: true })
-    } else {
-      revealTimer = setTimeout(() => setChatReady(true), 520)
-      focusTimer = setTimeout(() => {
-        if (version === navigationVersion.current) inputRef.current?.focus({ preventScroll: true })
-      }, 700)
-    }
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closeChat()
-    }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => {
-      clearTimeout(revealTimer)
-      clearTimeout(focusTimer)
-      window.removeEventListener('keydown', closeOnEscape)
-    }
-  }, [chatOpen, chatSession])
-  useEffect(() => {
-    if (!chatOpen) return
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (window.matchMedia('(max-width: 760px)').matches || document.querySelector('dialog[open]')) return
-      const target = event.target
-      if (!(target instanceof Node) || chatWindowRef.current?.contains(target)) return
-      closeChat()
-    }
-    document.addEventListener('pointerdown', closeOnOutsidePointer)
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer)
-  }, [chatOpen, chatClosing])
-  useEffect(() => {
-    if (!chatOpen) return
-    const viewport = window.visualViewport
-    const panel = chatWindowRef.current
-    if (!viewport || !panel) return
-    const updateVisualViewport = () => {
-      panel.style.setProperty('--chat-viewport-height', `${viewport.height}px`)
-      panel.style.setProperty('--chat-viewport-top', `${viewport.offsetTop}px`)
-      if (document.activeElement === inputRef.current) {
-        requestAnimationFrame(() => inputRef.current?.scrollIntoView({ block: 'nearest' }))
-      }
-    }
-    updateVisualViewport()
-    viewport.addEventListener('resize', updateVisualViewport)
-    viewport.addEventListener('scroll', updateVisualViewport)
-    return () => {
-      viewport.removeEventListener('resize', updateVisualViewport)
-      viewport.removeEventListener('scroll', updateVisualViewport)
-    }
-  }, [chatOpen])
-  useEffect(() => {
-    if (!chatAnchor) return
-    const keepInViewport = () => {
-      const launcher = chatLauncherRef.current
-      const width = launcher?.offsetWidth || 64
-      const height = launcher?.offsetHeight || 58
-      setChatAnchor((current) => {
-        if (!current) return current
-        if (launcherDragState.current || dragState.current) return current
-        const next = edgeAnchor(current, width, height)
-        return next.x === current.x && next.y === current.y ? current : next
-      })
-    }
-    keepInViewport()
-    window.addEventListener('resize', keepInViewport)
-    return () => window.removeEventListener('resize', keepInViewport)
-  }, [chatOpen, chatAnchor])
+  }, [queuedPrompt, page, replying])
 
   function navigate(next: Page) {
     if (next === page) return
     navigationVersion.current++
-    restoreChatFocus.current = false
     setPage(next)
   }
   function openChat() {
-    manualPanelPlacement.current = false
-    setChatSession((value) => value + 1)
-    clearTimeout(closeTimer.current)
-    setChatClosing(false)
-    setChatReady(false)
-    setChatMorph(undefined)
-    setChatPlacement(undefined)
-    if (!chatAnchor) {
-      const launcher = chatLauncherRef.current
-      const rect = launcher?.getBoundingClientRect()
-      if (rect) setChatAnchor({ x: rect.right, y: rect.bottom })
+    if (page !== 'home') {
+      navigationVersion.current++
+      setPage('home')
     }
-    setChatOpen(true)
-  }
-  function closeChat() {
-    if (chatClosing) return
-    const launcher = chatLauncherRef.current
-    const panel = chatWindowRef.current
-    if (launcher && panel) {
-      const launcherRect = launcher.getBoundingClientRect()
-      setChatMorph({
-        launcherWidth: launcherRect.width,
-        launcherHeight: launcherRect.height,
-        panelWidth: panel.offsetWidth,
-        panelHeight: panel.offsetHeight,
-      })
-    }
-    dragState.current = undefined
-    restoreChatFocus.current = true
-    setChatReady(false)
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setChatOpen(false)
-      return
-    }
-    setChatClosing(true)
-    closeTimer.current = setTimeout(() => {
-      setChatOpen(false)
-      setChatClosing(false)
-      setChatMorph(undefined)
-    }, 440)
-  }
-  function startLauncherDrag(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0 || chatOpen) return
-    const launcher = chatLauncherRef.current
-    if (!launcher) return
-    clearTimeout(snapTimer.current)
-    setSnapping(false)
-    const rect = launcher.getBoundingClientRect()
-    launcherDragState.current = {
-      pointerId: event.pointerId,
-      offsetX: event.clientX - rect.left,
-      offsetY: event.clientY - rect.top,
-      startX: event.clientX,
-      startY: event.clientY,
-      moved: false,
-    }
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-  function moveLauncher(event: ReactPointerEvent<HTMLButtonElement>) {
-    const drag = launcherDragState.current
-    const launcher = chatLauncherRef.current
-    if (!drag || drag.pointerId !== event.pointerId || !launcher) return
-    const moved = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4
-    if (moved) drag.moved = true
-    const left = Math.min(
-      Math.max(12, event.clientX - drag.offsetX),
-      window.innerWidth - launcher.offsetWidth - 12,
-    )
-    const top = Math.min(
-      Math.max(12, event.clientY - drag.offsetY),
-      window.innerHeight - launcher.offsetHeight - 12,
-    )
-    setChatAnchor({ x: left + launcher.offsetWidth, y: top + launcher.offsetHeight })
-  }
-  function endLauncherDrag(event: ReactPointerEvent<HTMLButtonElement>) {
-    const drag = launcherDragState.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    suppressLauncherClick.current = drag.moved
-    if (drag.moved) setTimeout(() => (suppressLauncherClick.current = false), 0)
-    launcherDragState.current = undefined
-    if (drag.moved) snapToEdge()
-    if (event.currentTarget.hasPointerCapture(event.pointerId))
-      event.currentTarget.releasePointerCapture(event.pointerId)
-  }
-  function activateLauncher() {
-    if (suppressLauncherClick.current) {
-      suppressLauncherClick.current = false
-      return
-    }
-    openChat()
-  }
-  function startChatDrag(event: ReactPointerEvent<HTMLElement>) {
-    if (event.button !== 0 || window.matchMedia('(max-width: 760px)').matches) return
-    const panel = chatWindowRef.current
-    if (!panel) return
-    clearTimeout(snapTimer.current)
-    setSnapping(false)
-    const rect = panel.getBoundingClientRect()
-    dragState.current = {
-      pointerId: event.pointerId,
-      offsetX: event.clientX - rect.left,
-      offsetY: event.clientY - rect.top,
-    }
-    manualPanelPlacement.current = true
-    event.currentTarget.setPointerCapture(event.pointerId)
-  }
-  function moveChat(event: ReactPointerEvent<HTMLElement>) {
-    const drag = dragState.current
-    const panel = chatWindowRef.current
-    if (!drag || drag.pointerId !== event.pointerId || !panel) return
-    const maxX = Math.max(12, window.innerWidth - panel.offsetWidth - 12)
-    const maxY = Math.max(12, window.innerHeight - panel.offsetHeight - 12)
-    const x = Math.min(Math.max(12, event.clientX - drag.offsetX), maxX)
-    const y = Math.min(Math.max(12, event.clientY - drag.offsetY), maxY)
-    setChatPlacement({ right: window.innerWidth - x - panel.offsetWidth, bottom: window.innerHeight - y - panel.offsetHeight })
-  }
-  function endChatDrag(event: ReactPointerEvent<HTMLElement>) {
-    if (dragState.current?.pointerId !== event.pointerId) return
-    dragState.current = undefined
-    const panel = chatWindowRef.current
-    const launcher = chatLauncherRef.current
-    if (panel && launcher) {
-      const rect = panel.getBoundingClientRect()
-      const target = edgeAnchor({ x: rect.right, y: rect.bottom }, panel.offsetWidth, panel.offsetHeight)
-      clearTimeout(snapTimer.current)
-      setSnapping(true)
-      setChatPlacement({ right: window.innerWidth - target.x, bottom: window.innerHeight - target.y })
-      // Both shapes share the same docking edge and center along that edge.
-      // Re-running nearest-edge selection with launcher dimensions can choose a different edge.
-      const panelLeft = target.x - panel.offsetWidth
-      const panelTop = target.y - panel.offsetHeight
-      const distances = [panelLeft - 12, window.innerWidth - 12 - target.x, panelTop - 12, window.innerHeight - 12 - target.y]
-      const edge = distances.indexOf(Math.min(...distances))
-      const ballWidth = launcher.offsetWidth
-      const ballHeight = launcher.offsetHeight
-      const anchor = {
-        x: panelLeft + panel.offsetWidth / 2 + ballWidth / 2,
-        y: panelTop + panel.offsetHeight / 2 + ballHeight / 2,
-      }
-      if (edge === 0) anchor.x = ballWidth + 12
-      if (edge === 1) anchor.x = window.innerWidth - 12
-      if (edge === 2) anchor.y = ballHeight + 12
-      if (edge === 3) anchor.y = window.innerHeight - 12
-      setChatAnchor({
-        x: Math.min(Math.max(ballWidth + 12, anchor.x), window.innerWidth - 12),
-        y: Math.min(Math.max(ballHeight + 12, anchor.y), window.innerHeight - 12),
-      })
-      snapTimer.current = setTimeout(() => setSnapping(false), 280)
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId))
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
   }
   function send(text: string) {
     const value = text.trim()
@@ -599,12 +337,35 @@ export default function Workspace({
     }
     if (!value || pendingReply.current) return
     pendingReply.current = true
-    setMessages((current) => [...current, { id: nextId.current++, role: 'user', text: value }])
+    const targetId = activeDemoThread?.id ?? 'demo-1'
+    const nowIso = new Date().toISOString()
+    setDemoThreads((list) =>
+      list.map((t) =>
+        t.id === targetId
+          ? {
+              ...t,
+              title: t.messages.length === 0 ? value.slice(0, 24) : t.title,
+              updatedAt: nowIso,
+              messages: [...t.messages, { id: nextId.current++, role: 'user', text: value }],
+            }
+          : t,
+      ),
+    )
     setInput('')
     setReplying(true)
     replyTimer.current = setTimeout(() => {
       const reply = mockReply(value)
-      setMessages((current) => [...current, { id: nextId.current++, role: 'assistant', ...reply }])
+      setDemoThreads((list) =>
+        list.map((t) =>
+          t.id === targetId
+            ? {
+                ...t,
+                updatedAt: new Date().toISOString(),
+                messages: [...t.messages, { id: nextId.current++, role: 'assistant', ...reply }],
+              }
+            : t,
+        ),
+      )
       pendingReply.current = false
       setReplying(false)
     }, chatCopy.delay)
@@ -617,21 +378,56 @@ export default function Workspace({
     if (!preview) {
       setConfirmClear(false)
       void chat.newThread().then(created => {
-        if (created) {setInput('');setChoiceText({})}
+        if (created) {
+          setInput('')
+          setChoiceText({})
+          focusNewChat.current = true
+        }
       })
       return
     }
     clearTimeout(replyTimer.current)
     pendingReply.current = false
     setReplying(false)
-    setMessages([])
+    const id = `demo-${Date.now()}`
+    setDemoThreads((list) => [{ id, title: '新对话', updatedAt: new Date().toISOString(), messages: [] }, ...list])
+    setActiveDemoId(id)
     setInput('')
     focusNewChat.current = true
     setConfirmClear(false)
   }
   function requestNewChat() {
-    if (!preview || messages.length || pendingReply.current) setConfirmClear(true)
+    if (!preview) {
+      if (messages.length || replying) setConfirmClear(true)
+      else void chat.newThread().then((created) => { if (created) inputRef.current?.focus() })
+      return
+    }
+    if (messages.length || pendingReply.current) setConfirmClear(true)
     else inputRef.current?.focus()
+  }
+  function confirmDeleteThread() {
+    if (!deletingThread) return
+    const targetId = deletingThread.id
+    setDeletingThread(null)
+    if (!preview) {
+      void chat.deleteThread(targetId).then((ok) => {
+        if (ok && targetId === chat.activeThreadId) {
+          setInput('')
+          setChoiceText({})
+        }
+      })
+      return
+    }
+    setDemoThreads((list) => {
+      const remaining = list.filter((t) => t.id !== targetId)
+      if (remaining.length === 0) {
+        const fresh = { id: `demo-${Date.now()}`, title: '新对话', updatedAt: new Date().toISOString(), messages: [] }
+        setActiveDemoId(fresh.id)
+        return [fresh]
+      }
+      if (activeDemoId === targetId) setActiveDemoId(remaining[0].id)
+      return remaining
+    })
   }
   function askAssistant(prompt: string) {
     setOffering(undefined)
@@ -645,8 +441,31 @@ export default function Workspace({
   const defaultTerm = sampleSchedule?.term || draft.term || 1
   const defaultWeek = sampleSchedule?.teaching_week || 1
 
+  const threadItems = preview
+    ? demoThreads.map((t) => ({
+        id: t.id,
+        title: t.title || '新对话',
+        updatedAt: t.updatedAt,
+        count: Math.ceil(t.messages.length / 2),
+      }))
+    : chat.threads.map((t) => ({
+        id: t.thread_id,
+        title: t.title?.trim() || '新会话',
+        updatedAt: t.updated_at || t.created_at,
+        count: t.turn_count,
+      }))
+  const currentThreadId = preview ? activeDemoThread?.id : chat.activeThreadId
+
+  const openTodoCount = preview
+    ? courses.filter((c) => c.due).length
+    : (live.todos.data?.filter((t) => t.status === 'open').length ?? 0)
+  const doneTodoCount = preview
+    ? 0
+    : (live.todos.data?.filter((t) => t.status === 'complete').length ?? 0)
+  const offeringCount = preview ? courses.length : (live.offerings.data?.length ?? 0)
+
   return (
-    <div className={`study-os ${page === 'home' ? 'is-home' : ''} ${timelineFull ? 'show-tlfull' : ''} ${snapping ? 'assistant-snapping' : ''}`}>
+    <div className={`study-os ${page === 'home' ? 'is-home' : ''} ${page === 'schedule' ? 'is-info' : ''} ${timelineFull ? 'show-tlfull' : ''}`}>
       <a className="skip-link" href="#workspace-content" onClick={(event) => {
         event.preventDefault()
         const content = document.getElementById('workspace-content')
@@ -676,16 +495,6 @@ export default function Workspace({
               <span>{label}</span>
             </button>
           ))}
-          {!preview && user.role === 'admin' && (
-            <button
-              onClick={() => navigate('admin')}
-              className={page === 'admin' ? 'active' : ''}
-              aria-current={page === 'admin' ? 'page' : undefined}
-            >
-              <Shield size={19} strokeWidth={1.8} />
-              <span>管理</span>
-            </button>
-          )}
         </nav>
         <div className="os-system">
           <span className="system-state">
@@ -706,472 +515,676 @@ export default function Workspace({
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {pageAnnouncement}
       </p>
-      <main id="workspace-content" tabIndex={-1} onPointerDown={() => { delete document.getElementById('workspace-content')?.dataset.skipFocus }} onBlur={(event) => { if (event.target === event.currentTarget) delete event.currentTarget.dataset.skipFocus }} className={`workspace-main ${page === 'home' ? '' : 'single-view'}`}>
-        <div className="dashboard-scroll" id="dashboard" tabIndex={-1} hidden={page !== 'home'}>
-          <section className="welcome-panel">
-            <PixelComputer />
-            <div className="welcome-copy">
-              <h1
-                ref={(heading) => {
-                  pageHeadingRefs.current.home = heading
-                }}
-                className="pixel-type"
-                tabIndex={-1}
-              >
-                {greeting}，{name}！<span className="cursor-block" />
-              </h1>
-              <div className="welcome-datetime">
-                <span>当前日期 {date}</span>
-                <span className="welcome-time-divider">·</span>
-                <time dateTime={clock.toISOString()}>{time}</time>
-                <span className="welcome-time-zone">北京时间</span>
-              </div>
-              <p>{preview ? `示例学业概览 · ${academicSnapshot.date} 快照，与当前时钟分开` : '数据来自当前账号已保存的日程、学业归档和公开待办。'}</p>
-            </div>
-            <svg className="mountain-art" viewBox="0 0 300 130" aria-hidden="true">
-              <defs>
-                <pattern id="halftone" width="3" height="3" patternUnits="userSpaceOnUse">
-                  <circle cx="1" cy="1" r=".6" fill="#596f9a" />
-                </pattern>
-              </defs>
-              <path
-                d="m0 130 50-36 29 9 39-44 21 9 52-60 18 4 71 90 20-17v45Z"
-                fill="url(#halftone)"
-              />
-              <path d="m65 130 39-23 28 6 49-45 21 4 47-34 51 46v46Z" fill="#c5c8cc" opacity=".3" />
-            </svg>
-          </section>
-
-          <Module
-            title="学业总览"
-            className="overview-module"
-            action={
-              !preview ? (
+      <main
+        id="workspace-content"
+        tabIndex={-1}
+        onPointerDown={() => { delete document.getElementById('workspace-content')?.dataset.skipFocus }}
+        onBlur={(event) => { if (event.target === event.currentTarget) delete event.currentTarget.dataset.skipFocus }}
+        className={`workspace-main ${page === 'home' ? 'home-split' : page === 'schedule' ? 'info-split' : 'single-view'}`}
+      >
+        <section
+          className="dashboard-docked"
+          aria-label="学业看板区域"
+          hidden={page !== 'home'}
+        >
+          <header className="console-heading dashboard-docked-heading">
+            <span className="dashboard-heading-icon" aria-hidden="true">
+              <LayoutGrid size={15} />
+            </span>
+            <h2 className="pixel-type">
+              Study Overview <span>学业看板</span>
+            </h2>
+            <div className="console-heading-actions">
+              {!preview && (
                 <button
                   type="button"
-                  className="module-action"
+                  className="console-head-btn"
                   onClick={refreshWorkspace}
                   aria-label="刷新工作台数据"
                   title="刷新工作台数据"
                 >
-                  <RefreshCw size={15} />
+                  <RefreshCw size={13} />
+                  <span>刷新</span>
                 </button>
-              ) : undefined
-            }
-          >
-            <div className="overview-grid">
-              {[
-                {
-                  icon: ClipboardCheck,
-                  value: preview ? academicSnapshot.pendingTasks : live.todos.data?.filter(t => t.status === 'open').length,
-                  label: preview ? '示例待完成任务' : '未完成待办',
-                  color: 'blue',
-                },
-                {
-                  icon: CalendarDays,
-                  value: preview ? academicSnapshot.scheduledClasses : live.schedules.data && schedulesOn(live.schedules.data, today).filter(t => t.source === 'TIMETABLE').length,
-                  label: preview ? '示例日课程' : '今日课程',
-                  color: 'sand',
-                },
-                { icon: Layers3, value: preview ? courses.length : live.offerings.data?.length, label: preview ? '示例进行中课程' : '平台开课实例', color: 'green' },
-              ].map(({ icon: Icon, value, label, color }) => (
-                <div className={`stat stat-${color}`} key={label}>
-                  <span className="stat-icon">
-                    <Icon size={29} strokeWidth={1.5} />
-                  </span>
-                  <div>
-                    <strong>{metric(value)}</strong>
-                    <span>{label}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Module>
-
-          <div className="dashboard-middle">
-            <Module
-              title={preview ? "示例安排" : "今日安排"}
-              className="today-module"
-              action={
-                <button
-                  className="module-action"
-                  onClick={() => navigate('schedule')}
-                  aria-label="查看完整日程"
-                >
-                  <ArrowUpRight size={16} />
-                </button>
-              }
-            >
-              {preview ? <><ScheduleList />
-              <footer className="module-footnote">
-                <Clock3 size={12} /> 示例日程 · {academicSnapshot.dateLabel}
-              </footer></> : <LiveToday schedules={live.schedules} today={today} onSelect={setSelectedSchedule} />}
-            </Module>
-            <Module
-              title={preview ? "示例学业简报" : "公开待办"}
-              className="brief-module"
-            >
-              {preview ? <><div className="brief-card">
-                <h3>
-                  <CircleAlert size={17} />
-                  {reminders ? brief.title : '学业提醒已暂停'}
-                </h3>
-                <p>
-                  {reminders
-                    ? brief.description
-                    : '你可以在「我的」中重新开启提醒。课程任务仍可在下方查看。'}
-                </p>
-              </div>
-              <button className="brief-link" onClick={() => setCourse(courses[1])}>
-                查看待办详情 <ArrowRight size={15} />
-              </button>
-              {reminders && <p className="brief-hint">{brief.suggestion}</p>}</> : <LiveTodos resource={live.todos} onSelect={setSelectedTodo} brief reminders={reminders} />}
-            </Module>
-          </div>
-
-          <Module
-            title={preview ? "示例课程" : "平台课程归档"}
-            className="courses-module"
-          >
-            {preview ? <><div className="course-table" role="group" aria-label="课程学习进度">
-              <div className="course-table-head">
-                <span>课程</span>
-                <span>学习进度</span>
-                <span>近期任务</span>
-              </div>
-              {courses.slice(0, expanded ? courses.length : 3).map((c) => (
-                <button
-                  className="course-row"
-                  key={c.id}
-                  onClick={() => setCourse(c)}
-                  aria-label={`查看${c.name}详情`}
-                  aria-describedby={`course-progress-${c.id} course-task-${c.id}`}
-                >
-                  <span className="course-name">
-                    <span className={`course-code code-${c.color}`}>{c.code}</span>
-                    <strong>{c.name}</strong>
-                  </span>
-                  <span className="progress-cell" id={`course-progress-${c.id}`}>
-                    <span
-                      className="segmented-progress"
-                      role="progressbar"
-                      aria-label={`${c.name}学习进度`}
-                      aria-valuenow={c.progress}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                    >
-                      <span style={{ width: `${c.progress}%` }} />
-                    </span>
-                    <b>{c.progress}%</b>
-                  </span>
-                  <span className="course-task" id={`course-task-${c.id}`}>
-                    {c.due ? (
-                      <>
-                        <span className="task-dot">·</span>
-                        <span className="course-task-name">{c.task}</span>
-                        <small>
-                          示例截止 <time dateTime={c.due}>{c.due}</time>
-                        </small>
-                        {c.id === 'drawing' && <CircleAlert size={14} className="urgent-icon" />}
-                      </>
-                    ) : (
-                      <span className="no-task">暂无待交任务</span>
-                    )}
-                  </span>
-                </button>
-              ))}
-            </div>
-            <button className="all-courses" onClick={() => setExpanded(!expanded)}>
-              {expanded ? '收起课程' : `查看全部 ${courses.length} 门课程`}
-              <ChevronDown size={13} className={expanded ? 'rotate' : ''} />
-            </button></> : <LiveCourses resource={live.offerings} expanded={expanded} onExpand={() => setExpanded(!expanded)} onSelect={setOffering} />}
-          </Module>
-        </div>
-
-        {chatOpen && chatMorph && (!chatReady || chatClosing) && (
-          <span
-            className={`chat-morph-shell ${chatClosing ? 'is-closing' : ''}`}
-            aria-hidden="true"
-            style={
-              {
-                '--morph-from-width': `${chatMorph.launcherWidth}px`,
-                '--morph-from-height': `${chatMorph.launcherHeight}px`,
-                '--morph-to-width': `${chatMorph.panelWidth}px`,
-                '--morph-to-height': `${chatMorph.panelHeight}px`,
-                '--morph-offset-x': `${chatAnchor && chatPlacement ? chatAnchor.x - (window.innerWidth - chatPlacement.right) : 0}px`,
-                '--morph-offset-y': `${chatAnchor && chatPlacement ? chatAnchor.y - (window.innerHeight - chatPlacement.bottom) : 0}px`,
-                right: chatPlacement?.right ?? (chatAnchor ? window.innerWidth - chatAnchor.x : undefined),
-                bottom: chatPlacement?.bottom ?? (chatAnchor ? window.innerHeight - chatAnchor.y : undefined),
-              } as CSSProperties
-            }
-          />
-        )}
-        {chatOpen && (
-          <section
-            ref={chatWindowRef}
-            id="assistant-chat-window"
-            className={`assistant-console chat-window ${chatReady ? 'is-ready' : ''} ${chatClosing ? 'is-closing' : ''}`}
-            aria-label="Academic Assistant 对话区域"
-            style={
-              chatPlacement ?? (chatAnchor
-                ? {
-                    right: window.innerWidth - chatAnchor.x,
-                    bottom: window.innerHeight - chatAnchor.y,
-                  }
-                : undefined)
-            }
-          >
-          <header
-            className="console-heading chat-window-handle"
-            onPointerDown={startChatDrag}
-            onPointerMove={moveChat}
-            onPointerUp={endChatDrag}
-            onPointerCancel={endChatDrag}
-          >
-            <GripHorizontal className="chat-drag-icon" size={18} aria-hidden="true" />
-            <h2 className="pixel-type">
-              Academic Assistant <span>学习助手</span>
-            </h2>
-
-            <button
-              type="button"
-              className="chat-close-button"
-              aria-label="关闭学习助手"
-              onPointerDown={(event) => event.stopPropagation()}
-              onClick={closeChat}
-            >
-              <X size={18} />
-            </button>
-          </header>
-          <div className="conversation-scroll" ref={conversationRef}>
-            <div className={`assistant-onboarding ${messages.length ? 'compact' : ''}`}>
-              <div className="assistant-greeting">
-                <PixelComputer happy />
-                <div className="greeting-bubble">
-                  <h3 className="pixel-type">{chatCopy.welcome}</h3>
-                  <p>{preview ? academicSnapshot.assistantIntro : '可以查公开待办，或请课程助手核实具体事项。'}</p>
-                </div>
-              </div>
-              <div className="suggested-area">
-                <div className="suggested-heading">
-                  <span className="question-mark">?</span>
-                  <h3>不妨，从这里开始</h3>
-                </div>
-                <div className="suggested-grid">
-                  {(preview ? suggestedQuestions : liveQuestions).map((q) => {
-                    const Icon = questionIcons[q.icon as keyof typeof questionIcons]
-                    return (
-                      <button key={q.id} onClick={() => send(q.prompt)} disabled={replying}>
-                        <Icon size={21} strokeWidth={1.7} />
-                        <span>{q.text}</span>
-                        <ArrowUpRight size={13} className="question-arrow" />
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-            {messages.length > 0 && (
-              <div
-                className="message-list"
-                role="log"
-                aria-label="对话消息"
-                aria-live="polite"
-                aria-relevant="additions text"
-              >
-                {messages.map((m) => (
-                  <article key={m.id} className={`chat-message message-${m.role}`}>
-                    <div className="message-author">
-                      {m.role === 'assistant' ? (
-                        <>
-                          <strong>Academic Assistant</strong>
-                          <span className="local-label">{preview ? '本地演示' : '当前账号'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="user-message-avatar">
-                            <UserRound size={13} />
-                          </span>
-                          <strong>{name}</strong>
-                        </>
-                      )}
-                    </div>
-                    <div className="message-body">
-                      {m.role === 'assistant' ? <FormattedMessageText text={m.text} /> : m.text}
-                    </div>
-                    {!!m.cards?.length && <ChatCardList cards={m.cards} />}
-                    {m.role === 'assistant' && m.trace && <MessageTraceToggle trace={m.trace} />}
-                    {!!m.sources?.length && (
-                      <div className="message-sources">
-                        {m.sources.map((source) => (
-                          <span key={source}>
-                            <BookOpen size={11} />
-                            {source}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </article>
-                ))}
-                {replying && (
-                  preview ? (
-                    <div className="typing-indicator" role="status">
-                      <span />
-                      <span />
-                      <span />
-                      <small>正在整理思路…</small>
-                    </div>
-                  ) : (
-                    <LiveTracePanel trace={chat.activeTrace} />
-                  )
-                )}
-              </div>
-            )}
-            {!preview && chat.error && <Notice tone="error">{chat.error}</Notice>}
-            {!preview && chat.questions.map(q => <fieldset key={q.id} className="live-question">
-              <legend>待回答</legend><p className="live-body">{q.text}</p>
-              {q.options.length ? <div className="modal-actions">{q.options.map(op => <button key={op.id} type="button" className="button button-secondary" disabled={replying} onClick={() => chat.send(op.label, q.id)}>{op.label}</button>)}</div> : <form onSubmit={event => {event.preventDefault();if(chat.send(choiceText[q.id] || '', q.id))setChoiceText(old=>({...old,[q.id]:''}))}}>
-                <label>回答此问题<input value={choiceText[q.id] || ''} onChange={event => setChoiceText(old => ({...old,[q.id]:event.target.value}))} maxLength={2000} /></label>
-                <button type="submit" className="button button-primary" disabled={replying || !choiceText[q.id]?.trim()}>提交回答</button>
-              </form>}
-            </fieldset>)}
-          </div>
-          <div className="console-bottom">
-            <div className="console-tools">
-              <span>
-                  <span className="status-square" /> 学习模式{' '}
-                  <span className="tool-divider">/</span> {preview ? "本地演示" : "真实会话"}
-              </span>
-              {!preview && <button type="button" onClick={() => void chat.refresh()}>刷新记录</button>}
-              <button disabled={preview && !messages.length} onClick={requestNewChat}>
-                <Eraser size={13} />
-                {preview ? "清空并新建" : "新会话"}
-              </button>
-            </div>
-            <form className="chat-composer" onSubmit={submit}>
-              <label htmlFor="assistant-input" className="sr-only">
-                向学习助手提问
-              </label>
-              <textarea
-                ref={inputRef}
-                id="assistant-input"
-                rows={2}
-                maxLength={2000}
-                placeholder={preview ? chatCopy.placeholder : "想查什么，或需要课程助手帮你做什么？"}
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => {
-                  const mobile = window.matchMedia('(max-width: 760px)').matches
-                  if (
-                    !mobile &&
-                    event.key === 'Enter' &&
-                    !event.shiftKey &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault()
-                    send(input)
-                  }
-                }}
-              />
+              )}
               <button
-                type="submit"
-                className="send-button"
-                disabled={!input.trim() || replying}
-                aria-label="发送消息"
+                type="button"
+                className="console-head-btn"
+                onClick={() => navigate('schedule')}
+                title="前往信息中心"
               >
-                <Send size={22} strokeWidth={1.5} />
+                <Inbox size={13} />
+                <span>信息中心</span>
               </button>
-            </form>
-            <div className="composer-hint composer-hint-desktop">
-              <span>{preview ? chatCopy.note : chat.questions.length ? '新消息会放弃本会话当前待答问题。' : '当前账号 · 助手可能操作你的学业信息'}</span>
-              <span>
-                <CornerDownLeft size={11} /> Enter 发送 <span className="tool-divider">·</span>{' '}
-                Shift + Enter 换行
-              </span>
             </div>
-            <div className="composer-hint composer-hint-mobile">
-              <span>{preview ? chatCopy.note : chat.questions.length ? '新消息会放弃本会话当前待答问题。' : '当前账号 · 助手可能操作你的学业信息'}</span>
-              <span>点击发送按钮发送 · 回车换行</span>
+          </header>
+          <div className="dashboard-scroll dashboard-docked-body" id="dashboard" tabIndex={-1}>
+            <section className="welcome-panel">
+              <PixelComputer />
+              <div className="welcome-copy">
+                <h1
+                  ref={(heading) => {
+                    pageHeadingRefs.current.home = heading
+                  }}
+                  className="pixel-type"
+                  tabIndex={-1}
+                >
+                  {greeting}，{name}！<span className="cursor-block" />
+                </h1>
+                <div className="welcome-datetime">
+                  <span>当前日期 {date}</span>
+                  <span className="welcome-time-divider">·</span>
+                  <time dateTime={clock.toISOString()}>{time}</time>
+                  <span className="welcome-time-zone">北京时间</span>
+                </div>
+                <p>{preview ? `示例学业概览 · ${academicSnapshot.date} 快照，与当前时钟分开` : '数据来自当前账号已保存的日程、学业归档和公开待办。'}</p>
+              </div>
+              <svg className="mountain-art" viewBox="0 0 300 130" aria-hidden="true">
+                <defs>
+                  <pattern id="halftone" width="3" height="3" patternUnits="userSpaceOnUse">
+                    <circle cx="1" cy="1" r=".6" fill="#596f9a" />
+                  </pattern>
+                </defs>
+                <path
+                  d="m0 130 50-36 29 9 39-44 21 9 52-60 18 4 71 90 20-17v45Z"
+                  fill="url(#halftone)"
+                />
+                <path d="m65 130 39-23 28 6 49-45 21 4 47-34 51 46v46Z" fill="#c5c8cc" opacity=".3" />
+              </svg>
+            </section>
+
+            <Module title="学业总览" className="overview-module">
+              <div className="overview-grid">
+                {[
+                  {
+                    icon: ClipboardCheck,
+                    value: preview ? academicSnapshot.pendingTasks : live.todos.data?.filter(t => t.status === 'open').length,
+                    label: preview ? '示例待完成任务' : '未完成待办',
+                    color: 'blue',
+                  },
+                  {
+                    icon: CalendarDays,
+                    value: preview ? academicSnapshot.scheduledClasses : live.schedules.data && schedulesOn(live.schedules.data, today).filter(t => t.source === 'TIMETABLE').length,
+                    label: preview ? '示例日课程' : '今日课程',
+                    color: 'sand',
+                  },
+                  { icon: Layers3, value: preview ? courses.length : live.offerings.data?.length, label: preview ? '示例进行中课程' : '平台开课实例', color: 'green' },
+                ].map(({ icon: Icon, value, label, color }) => (
+                  <div className={`stat stat-${color}`} key={label}>
+                    <span className="stat-icon">
+                      <Icon size={29} strokeWidth={1.5} />
+                    </span>
+                    <div>
+                      <strong>{metric(value)}</strong>
+                      <span>{label}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Module>
+
+            <div className="dashboard-middle">
+              <Module
+                title={preview ? "示例安排" : "今日安排"}
+                className="today-module"
+                action={
+                  <button
+                    className="module-action"
+                    onClick={() => navigate('schedule')}
+                    aria-label="查看完整日程"
+                  >
+                    <ArrowUpRight size={16} />
+                  </button>
+                }
+              >
+                {preview ? <><ScheduleList />
+                <footer className="module-footnote">
+                  <Clock3 size={12} /> 示例日程 · {academicSnapshot.dateLabel}
+                </footer></> : <LiveToday schedules={live.schedules} today={today} onSelect={setSelectedSchedule} />}
+              </Module>
+              <Module
+                title={preview ? "示例学业简报" : "公开待办"}
+                className="brief-module"
+              >
+                {preview ? <><div className="brief-card">
+                  <h3>
+                    <CircleAlert size={17} />
+                    {reminders ? brief.title : '学业提醒已暂停'}
+                  </h3>
+                  <p>
+                    {reminders
+                      ? brief.description
+                      : '你可以在「我的」中重新开启提醒。'}
+                  </p>
+                </div>
+                <button className="brief-link" onClick={() => setCourse(courses[1])}>
+                  查看待办详情 <ArrowRight size={15} />
+                </button>
+                {reminders && <p className="brief-hint">{brief.suggestion}</p>}</> : <LiveTodos resource={live.todos} onSelect={setSelectedTodo} brief reminders={reminders} />}
+              </Module>
             </div>
           </div>
         </section>
-        )}
 
-        {page === 'schedule' && (
-          <section className="standalone-page schedule-page">
-            <header className="standalone-title">
-              <h1
-                ref={(heading) => { pageHeadingRefs.current.schedule = heading }}
-                className="pixel-type"
-                tabIndex={-1}
-              >日程</h1>
-              <div className="standalone-title-actions">
-                <span className="local-page-badge">{preview ? `示例快照 · ${academicSnapshot.date}` : '当前账号'}</span>
+        <section
+          id="assistant-chat-window"
+          className={`assistant-console assistant-docked ${historyOpen ? 'history-open' : 'history-collapsed'}`}
+          aria-label="Academic Assistant 对话区域"
+          hidden={page !== 'home'}
+        >
+          <aside className="chat-history-rail" aria-label="历史对话列表" hidden={!historyOpen}>
+            <div className="chat-history-header">
+              <div className="chat-history-title">
+                <MessageSquare size={14} />
+                <span>历史对话</span>
+                {threadItems.length > 0 && <em className="chat-history-badge">{threadItems.length}</em>}
+              </div>
+              <button
+                type="button"
+                className="chat-new-btn"
+                onClick={requestNewChat}
+                disabled={replying}
+                title="开启新对话"
+              >
+                <MessageSquarePlus size={14} />
+                <span>新对话</span>
+              </button>
+            </div>
+            <div className="chat-history-list" role="list">
+              {threadItems.length === 0 ? (
+                <div className="chat-history-empty">
+                  <p>暂无历史对话</p>
+                  <span>发送第一条消息后自动记录</span>
+                </div>
+              ) : (
+                threadItems.map((t) => {
+                  const isCurrent = t.id === currentThreadId
+                  return (
+                    <div
+                      key={t.id}
+                      role="listitem"
+                      className={`chat-thread-row ${isCurrent ? 'is-active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="chat-thread-item"
+                        aria-current={isCurrent ? 'true' : undefined}
+                        disabled={replying && !isCurrent}
+                        onClick={() => {
+                          if (preview) setActiveDemoId(t.id)
+                          else chat.selectThread(t.id)
+                        }}
+                      >
+                        <span className="chat-thread-title">{t.title}</span>
+                        <span className="chat-thread-meta">
+                          <span>{t.count > 0 ? `${t.count} 轮` : '新会话'}</span>
+                          {t.updatedAt && <time>{formatThreadTime(t.updatedAt)}</time>}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-thread-delete"
+                        aria-label={`删除对话 ${t.title}`}
+                        title="删除这条对话"
+                        disabled={replying && isCurrent}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setDeletingThread({ id: t.id, title: t.title })
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </aside>
+
+          <div className="chat-stage">
+            <header className="console-heading">
+              <button
+                type="button"
+                className="chat-history-toggle"
+                aria-label={historyOpen ? '收起历史对话栏' : '展开历史对话栏'}
+                aria-expanded={historyOpen}
+                onClick={() => setHistoryOpen((v) => !v)}
+                title={historyOpen ? '收起历史对话栏' : '展开历史对话栏'}
+              >
+                <PanelLeft size={16} />
+              </button>
+              <h2 className="pixel-type">
+                Academic Assistant <span>学习助手</span>
+              </h2>
+              <div className="console-heading-actions">
                 {!preview && (
                   <button
                     type="button"
-                    className="button button-primary button-compact"
-                    onClick={() => setCreatingSchedule(true)}
+                    className="console-head-btn"
+                    onClick={() => void chat.refresh()}
+                    title="刷新当前会话"
                   >
-                    <Plus size={14} />
-                    新增日程
+                    <RefreshCw size={13} />
+                    <span>刷新</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="console-head-btn"
+                  disabled={(preview && !messages.length) || replying}
+                  onClick={requestNewChat}
+                  title="新建对话"
+                >
+                  <Eraser size={13} />
+                  <span>{preview ? '清空并新建' : '新会话'}</span>
+                </button>
               </div>
             </header>
-            <div className="schedule-composition">
-            <div className="schedule-primary">
-            {preview ? <><div className="schedule-dates">
-              {scheduleDays.map((day, i) => (
-                <button
-                  key={day}
-                  className={selectedDay === i ? 'selected' : ''}
-                  aria-pressed={selectedDay === i}
-                  onClick={() => setSelectedDay(i)}
+            <div className="conversation-scroll" ref={conversationRef}>
+              <div className={`assistant-onboarding ${messages.length ? 'compact' : ''}`}>
+                <div className="assistant-greeting">
+                  <PixelComputer happy />
+                  <div className="greeting-bubble">
+                    <h3 className="pixel-type">{chatCopy.welcome}</h3>
+                    <p>{preview ? academicSnapshot.assistantIntro : '可以查公开待办、课程作业与近期日程，或直接让助手帮你整理学习安排。'}</p>
+                  </div>
+                </div>
+                <div className="suggested-area">
+                  <div className="suggested-heading">
+                    <span className="question-mark">?</span>
+                    <h3>不妨，从这里开始</h3>
+                  </div>
+                  <div className="suggested-grid">
+                    {(preview ? suggestedQuestions : liveQuestions).map((q) => {
+                      const Icon = questionIcons[q.icon as keyof typeof questionIcons]
+                      return (
+                        <button key={q.id} onClick={() => send(q.prompt)} disabled={replying}>
+                          <Icon size={21} strokeWidth={1.7} />
+                          <span>{q.text}</span>
+                          <ArrowUpRight size={13} className="question-arrow" />
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+              {messages.length > 0 && (
+                <div
+                  className="message-list"
+                  role="log"
+                  aria-label="对话消息"
+                  aria-live="polite"
+                  aria-relevant="additions text"
                 >
-                  {day}
-                  {i === 0 && <span>3 项安排</span>}
-                </button>
-              ))}
-            </div>
-            <Module title="示例时间线">
-              {selectedDay === 0 ? (
-                <ScheduleList detailed />
-              ) : (
-                <div className="schedule-empty">
-                  <CalendarDays size={34} strokeWidth={1} />
-                  <h2>这一天，还留有空白。</h2>
-                  <p>当前示例没有安排，给自己留一点自由时间。</p>
+                  {messages.map((m) => (
+                    <article key={m.id} className={`chat-message message-${m.role}`}>
+                      <div className="message-author">
+                        {m.role === 'assistant' ? (
+                          <>
+                            <strong>Academic Assistant</strong>
+                            <span className="local-label">{preview ? '本地演示' : '当前账号'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="user-message-avatar">
+                              <UserRound size={13} />
+                            </span>
+                            <strong>{name}</strong>
+                          </>
+                        )}
+                      </div>
+                      <div className="message-body">
+                        {m.role === 'assistant' ? <FormattedMessageText text={m.text} /> : m.text}
+                      </div>
+                      {!!m.cards?.length && <ChatCardList cards={m.cards} />}
+                      {m.role === 'assistant' && m.trace && <MessageTraceToggle trace={m.trace} />}
+                      {!!m.sources?.length && (
+                        <div className="message-sources">
+                          {m.sources.map((source) => (
+                            <span key={source}>
+                              <BookOpen size={11} />
+                              {source}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                  {replying && (
+                    preview ? (
+                      <div className="typing-indicator" role="status">
+                        <span />
+                        <span />
+                        <span />
+                        <small>正在整理思路…</small>
+                      </div>
+                    ) : (
+                      <LiveTracePanel trace={chat.activeTrace} />
+                    )
+                  )}
                 </div>
               )}
-            </Module></> : <LiveTimeLine schedules={live.schedules} today={today} selected={selectedDay} onDay={setSelectedDay} onSelect={setSelectedSchedule} />}
+              {!preview && chat.error && <Notice tone="error">{chat.error}</Notice>}
+              {!preview && chat.questions.map(q => <fieldset key={q.id} className="live-question">
+                <legend>待回答</legend><p className="live-body">{q.text}</p>
+                {q.options.length ? <div className="modal-actions">{q.options.map(op => <button key={op.id} type="button" className="button button-secondary" disabled={replying} onClick={() => chat.send(op.label, q.id)}>{op.label}</button>)}</div> : <form onSubmit={event => {event.preventDefault();if(chat.send(choiceText[q.id] || '', q.id))setChoiceText(old=>({...old,[q.id]:''}))}}>
+                  <label>回答此问题<input value={choiceText[q.id] || ''} onChange={event => setChoiceText(old => ({...old,[q.id]:event.target.value}))} maxLength={2000} /></label>
+                  <button type="submit" className="button button-primary" disabled={replying || !choiceText[q.id]?.trim()}>提交回答</button>
+                </form>}
+              </fieldset>)}
             </div>
-            <aside className="schedule-companion" aria-label="日程相关任务">
-              <Module title="近期截止">
-                {preview ? <><p className="companion-note">按 {academicSnapshot.date} 示例快照排序</p>
-                {courses.filter((item) => item.due).sort((a, b) => a.due.localeCompare(b.due)).map((item) => (
-                  <button className="companion-task" key={item.id} onClick={() => setCourse(item)}>
-                    <time dateTime={item.due}>{item.due.slice(5).replace('-', '/')}</time>
-                    <span><strong>{item.task}</strong><small>{item.name}</small></span>
-                    <ArrowUpRight size={15} aria-hidden="true" />
-                  </button>
-                ))}</> : <LiveTodos resource={live.todos} onSelect={setSelectedTodo} />}
-              </Module>
-              <div className="schedule-assistant-note">
-                <PixelComputer happy />
-                <div><strong>课后怎么安排？</strong><p>让助手结合课程任务，帮你梳理学习顺序。</p><button className="text-button" onClick={openChat}>和助手聊聊 <ArrowUpRight size={14} /></button></div>
+            <div className="console-bottom">
+              <div className="console-tools">
+                <span>
+                  <span className="status-square" /> 学习模式{' '}
+                  <span className="tool-divider">/</span> {preview ? '本地演示' : '真实会话'}
+                </span>
+                {!preview && <button type="button" onClick={() => void chat.refresh()}>刷新记录</button>}
+                <button disabled={(preview && !messages.length) || replying} onClick={requestNewChat}>
+                  <Eraser size={13} />
+                  {preview ? '清空并新建' : '新会话'}
+                </button>
               </div>
-            </aside>
-            <div className="schedule-notifications">{preview ? <NotificationPreview /> : <LiveNotifications revision={revision} onSettled={refreshWorkspace} />}</div>
+              <form className="chat-composer" onSubmit={submit}>
+                <label htmlFor="assistant-input" className="sr-only">
+                  向学习助手提问
+                </label>
+                <textarea
+                  ref={inputRef}
+                  id="assistant-input"
+                  rows={2}
+                  maxLength={2000}
+                  placeholder={preview ? chatCopy.placeholder : '想查什么，或需要课程助手帮你做什么？'}
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    const mobile = window.matchMedia('(max-width: 760px)').matches
+                    if (
+                      !mobile &&
+                      event.key === 'Enter' &&
+                      !event.shiftKey &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault()
+                      send(input)
+                    }
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="send-button"
+                  disabled={!input.trim() || replying}
+                  aria-label="发送消息"
+                >
+                  <Send size={20} strokeWidth={1.7} />
+                </button>
+              </form>
+              <div className="composer-hint composer-hint-desktop">
+                <span>{preview ? chatCopy.note : chat.questions.length ? '新消息会放弃本会话当前待答问题。' : '当前账号 · 助手可查询你的课程、日程与待办'}</span>
+                <span>
+                  <CornerDownLeft size={11} /> Enter 发送 <span className="tool-divider">·</span>{' '}
+                  Shift + Enter 换行
+                </span>
+              </div>
+              <div className="composer-hint composer-hint-mobile">
+                <span>{preview ? chatCopy.note : chat.questions.length ? '新消息会放弃本会话当前待答问题。' : '当前账号 · 助手可查询你的课程、日程与待办'}</span>
+                <span>点击发送按钮发送 · 回车换行</span>
+              </div>
             </div>
-            <button
-              className="button button-secondary standalone-action"
-              onClick={() => navigate('home')}
-            >
-              <ArrowLeft size={15} />
-              返回工作台
-            </button>
-          </section>
+          </div>
+        </section>
+
+        {page === 'schedule' && (
+          <>
+            <h1
+              ref={(heading) => { pageHeadingRefs.current.schedule = heading }}
+              className="sr-only"
+              tabIndex={-1}
+            >信息</h1>
+
+            {/* Column 1: Schedule Timeline */}
+            <section className="info-window info-col-schedule" aria-label="日程安排">
+              <header className="console-heading info-window-heading">
+                <span className="dashboard-heading-icon" aria-hidden="true">
+                  <CalendarDays size={15} />
+                </span>
+                <h2 className="pixel-type">
+                  Schedule <span>日程安排</span>
+                </h2>
+                <div className="console-heading-actions">
+                  {!preview && (
+                    <button
+                      type="button"
+                      className="console-head-btn console-head-btn-primary"
+                      onClick={() => setCreatingSchedule(true)}
+                    >
+                      <Plus size={13} />
+                      <span>新增日程</span>
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              <div className="info-subbar info-subbar-datepicker">
+                <ScheduleDatePicker
+                  today={effectiveToday}
+                  selectedDate={selectedDate}
+                  onSelectDate={setSelectedDate}
+                  countOn={countSchedulesOn}
+                  onViewMonthChange={handleCalMonthChange}
+                />
+              </div>
+
+              <div className="info-window-body">
+                {preview ? (
+                  <div className="info-timeline-wrap">
+                    <Module title={`时间线 · ${dateLabel(selectedDate)}`}>
+                      {selectedDate === academicSnapshot.date ? (
+                        <ScheduleList detailed />
+                      ) : (
+                        <div className="schedule-empty">
+                          <CalendarDays size={34} strokeWidth={1} />
+                          <h2>这一天，还留有空白。</h2>
+                          <p>当前示例没有安排，给自己留一点自由时间。</p>
+                        </div>
+                      )}
+                    </Module>
+                  </div>
+                ) : (
+                  <div className="info-timeline-wrap">
+                    <section className="study-module">
+                      <header className="module-heading">
+                        <h2 className="module-subtitle">时间线 · {dateLabel(selectedDate)}</h2>
+                      </header>
+                      <ResourceState resource={scheduleResource} empty="所查日期范围暂无日程。" />
+                      {!!selectedDayItems.length && (
+                        <LiveScheduleList items={selectedDayItems} onSelect={setSelectedSchedule} />
+                      )}
+                      {!!mergedSchedules?.length && !selectedDayItems.length && (
+                        <div className="schedule-empty">
+                          <CalendarDays size={30} />
+                          <p>这一天暂无日程。</p>
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Column 2: Todos */}
+            <section className="info-window info-col-todos" aria-label="待办清单">
+              <header className="console-heading info-window-heading">
+                <span className="dashboard-heading-icon" aria-hidden="true">
+                  <ClipboardCheck size={15} />
+                </span>
+                <h2 className="pixel-type">
+                  Tasks <span>待办清单</span>
+                </h2>
+                <div className="console-heading-actions">
+                  {!preview && (
+                    <button
+                      type="button"
+                      className="console-head-btn"
+                      onClick={refreshWorkspace}
+                      title="刷新待办"
+                    >
+                      <RefreshCw size={13} />
+                      <span>刷新</span>
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              {!preview && (
+                <div className="info-subbar info-subbar-filters" role="group" aria-label="待办状态筛选">
+                  {(
+                    [
+                      ['open', `未完成 (${openTodoCount})`],
+                      ['complete', `已完成 (${doneTodoCount})`],
+                      ['all', '全部'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`info-tab ${todoFilter === key ? 'is-active' : ''}`}
+                      aria-pressed={todoFilter === key}
+                      onClick={() => setTodoFilter(key)}
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="info-window-body">
+                <div className="info-todos-wrap">
+                  <Module title={preview ? '示例近期截止' : '公开待办'}>
+                    {preview ? (
+                      <>
+                        <p className="companion-note">按 {academicSnapshot.date} 示例快照排序</p>
+                        {courses
+                          .filter((item) => item.due)
+                          .sort((a, b) => a.due.localeCompare(b.due))
+                          .map((item) => (
+                            <button className="companion-task" key={item.id} onClick={() => setCourse(item)}>
+                              <time dateTime={item.due}>{item.due.slice(5).replace('-', '/')}</time>
+                              <span>
+                                <strong>{item.task}</strong>
+                                <small>{item.name}</small>
+                              </span>
+                              <ArrowUpRight size={15} aria-hidden="true" />
+                            </button>
+                          ))}
+                      </>
+                    ) : (
+                      <LiveTodos resource={live.todos} onSelect={setSelectedTodo} filter={todoFilter} />
+                    )}
+                  </Module>
+                </div>
+              </div>
+            </section>
+
+            {/* Column 3: Inbox & Courses */}
+            <section className="info-window info-col-inbox" aria-label="消息与课程">
+              <header className="console-heading info-window-heading">
+                <span className="dashboard-heading-icon" aria-hidden="true">
+                  <Bell size={15} />
+                </span>
+                <h2 className="pixel-type">
+                  Inbox <span>消息与课程</span>
+                </h2>
+                <div className="console-heading-actions">
+                  {!preview && (
+                    <button
+                      type="button"
+                      className="console-head-btn"
+                      onClick={refreshWorkspace}
+                      title="刷新消息与课程"
+                    >
+                      <RefreshCw size={13} />
+                      <span>刷新</span>
+                    </button>
+                  )}
+                </div>
+              </header>
+
+              <div className="info-subbar" role="tablist" aria-label="消息与课程切换">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoRightTab === 'inbox'}
+                  className={`info-tab ${infoRightTab === 'inbox' ? 'is-active' : ''}`}
+                  onClick={() => setInfoRightTab('inbox')}
+                >
+                  <Bell size={14} />
+                  <span>通知与提问</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoRightTab === 'courses'}
+                  className={`info-tab ${infoRightTab === 'courses' ? 'is-active' : ''}`}
+                  onClick={() => setInfoRightTab('courses')}
+                >
+                  <BookOpen size={14} />
+                  <span>平台课程</span>
+                  {offeringCount > 0 && <em className="info-tab-badge">{offeringCount}</em>}
+                </button>
+              </div>
+
+              <div className="info-window-body">
+                {infoRightTab === 'inbox' ? (
+                  <div className="info-inbox-wrap">
+                    {preview ? (
+                      <NotificationPreview />
+                    ) : (
+                      <LiveNotifications revision={revision} onSettled={refreshWorkspace} />
+                    )}
+                  </div>
+                ) : (
+                  <div className="info-courses-wrap">
+                    <Module title={preview ? '示例课程' : '已归档平台课程'}>
+                      {preview ? (
+                        <div className="course-table" role="group" aria-label="课程学习进度">
+                          <div className="course-table-head">
+                            <span>课程</span>
+                            <span>学习进度</span>
+                            <span>近期任务</span>
+                          </div>
+                          {courses.map((c) => (
+                            <button
+                              className="course-row"
+                              key={c.id}
+                              onClick={() => setCourse(c)}
+                              aria-label={`查看${c.name}详情`}
+                            >
+                              <span className="course-name">
+                                <span className={`course-code code-${c.color}`}>{c.code}</span>
+                                <strong>{c.name}</strong>
+                              </span>
+                              <span className="progress-cell">
+                                <b>{c.progress}%</b>
+                              </span>
+                              <span className="course-task">{c.due ? c.task : '暂无待交'}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <LiveCourses
+                          resource={live.offerings}
+                          expanded
+                          onExpand={() => {}}
+                          onSelect={setOffering}
+                        />
+                      )}
+                    </Module>
+                  </div>
+                )}
+              </div>
+            </section>
+          </>
         )}
         {page === 'profile' && (
           <section className="standalone-page profile-page">
@@ -1237,18 +1250,17 @@ export default function Workspace({
               {!preview && user.role === 'admin' && (
                 <div className="preference-row">
                   <div>
-                    <strong>管理控制台</strong>
-                    <p>统一管理模型提供商、五角色智能体、定时采集任务、学业归档策略与系统用户。</p>
+                    <strong>后台管理与开发者面板</strong>
+                    <p>前往独立的 /admin 控制台管理平台连接、智能体模型、调度运行与学业归档。</p>
                   </div>
-                  <button type="button" className="text-button" onClick={() => navigate('admin')}>
+                  <a href="/admin" className="text-button">
                     <Shield size={16} />
-                    打开控制台
+                    进入 /admin
                     <ArrowUpRight size={14} />
-                  </button>
+                  </a>
                 </div>
               )}
             </Module>
-            {preview ? <NotificationPreview /> : <LiveNotifications revision={revision} onSettled={refreshWorkspace} />}
             {notice && <Notice tone="error">{notice}</Notice>}
             <button
               className="button button-secondary"
@@ -1264,47 +1276,43 @@ export default function Workspace({
             </div>
           </section>
         )}
-        {page === 'admin' && !preview && user.role === 'admin' && (
-          <AdminConsole
-            currentUserId={user.id}
-            headingRef={(heading) => {
-              pageHeadingRefs.current.admin = heading
-            }}
-            onBack={() => navigate('home')}
-          />
-        )}
       </main>
-      <button
-        ref={chatLauncherRef}
-        type="button"
-        className={`assistant-launcher ${chatOpen ? 'is-transforming' : ''} ${chatClosing ? 'is-returning' : ''}`}
-        aria-label={chatOpen ? '学习助手已打开' : '打开学习助手'}
-        aria-expanded={chatOpen}
-        aria-controls="assistant-chat-window"
-        style={
-          chatAnchor
-            ? { right: window.innerWidth - chatAnchor.x, bottom: window.innerHeight - chatAnchor.y }
-            : undefined
-        }
-        onPointerDown={startLauncherDrag}
-        onPointerMove={moveLauncher}
-        onPointerUp={endLauncherDrag}
-        onPointerCancel={endLauncherDrag}
-        onClick={activateLauncher}
-        disabled={chatOpen}
-      >
-        <span className="assistant-launcher-icon" aria-hidden="true">
-          <PixelComputer happy />
-        </span>
-        <span className="assistant-launcher-label">学习助手</span>
-        {!!messages.length && <span className="assistant-launcher-count">{messages.length}</span>}
-      </button>
       {confirmClear && (
         <Modal title={preview ? "清空并新建对话？" : "开启新会话？"} closeHandleRef={clearModalRef} onClose={() => setConfirmClear(false)} descriptionId={clearDescriptionId} initialFocusRef={keepChatRef}>
           <p id={clearDescriptionId} className="modal-description">{preview ? "当前消息将被清空，正在生成的回复也会停止。保留对话可继续查看现有消息。" : "会切到一段新会话，不删除原有聊天；原任务已提交的操作不会撤销。"}</p>
           <div className="modal-actions">
             <button ref={keepChatRef} type="button" className="button button-secondary" onClick={() => clearModalRef.current?.close()}>保留对话</button>
             <button type="button" className="button button-primary" onClick={() => clearModalRef.current?.close(clearChat)}>{preview ? "确认清空并新建" : "确认新会话"}</button>
+          </div>
+        </Modal>
+      )}
+      {deletingThread && (
+        <Modal
+          title="删除历史对话？"
+          closeHandleRef={deleteThreadModalRef}
+          onClose={() => setDeletingThread(null)}
+          descriptionId={deleteThreadDescriptionId}
+          initialFocusRef={cancelDeleteThreadRef}
+        >
+          <p id={deleteThreadDescriptionId} className="modal-description">
+            将永久删除「{deletingThread.title}」及其全部聊天记录；已创建的日程与待办不受影响。
+          </p>
+          <div className="modal-actions">
+            <button
+              ref={cancelDeleteThreadRef}
+              type="button"
+              className="button button-secondary"
+              onClick={() => deleteThreadModalRef.current?.close()}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="button button-danger"
+              onClick={() => deleteThreadModalRef.current?.close(confirmDeleteThread)}
+            >
+              确认删除
+            </button>
           </div>
         </Modal>
       )}
@@ -1333,7 +1341,7 @@ export default function Workspace({
       )}
       {creatingSchedule && (
         <CreateScheduleModal
-          defaultDate={addDay(today, selectedDay)}
+          defaultDate={selectedDate}
           defaultYear={defaultYear}
           defaultTerm={defaultTerm}
           defaultWeek={defaultWeek}

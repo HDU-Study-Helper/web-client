@@ -172,6 +172,23 @@ export function useWorkspaceData(enabled: boolean, today: string, revision: numb
   return { schedules, todos, offerings }
 }
 
+export function useScheduleRange(
+  enabled: boolean,
+  fromDay: string,
+  toDay: string,
+  revision: number,
+) {
+  const query = new URLSearchParams({
+    from: fromDay + 'T00:00:00+08:00',
+    to: toDay + 'T00:00:00+08:00',
+  })
+  return useResource<ScheduleEntry>(
+    enabled ? `/schedules?${query}` : undefined,
+    revision,
+    true,
+  )
+}
+
 export function useOfferingItems(offering: Offering | undefined, offset: number) {
   const path = offering
     ? '/academic/items?' +

@@ -2,14 +2,35 @@ import { useEffect, useId, useImperativeHandle, useRef, type ReactNode, type Ref
 
 export interface ModalHandle { close: (action?: () => void) => void }
 import { AlertCircle, Check, LoaderCircle, X } from 'lucide-react'
-import PixelComputer from './PixelComputer'
 
-export function Brand({ small = false }: { small?: boolean }) {
+export function AcademicMark({ className = '' }: { className?: string }) {
   return (
-    <div className={`brand ${small ? 'brand-small' : ''}`}>
-      <PixelComputer className="brand-computer" />
-      <div>
-        <span className="brand-name">Academic Assistant</span>
+    <svg
+      viewBox="0 0 64 64"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        fillRule="evenodd"
+        d="M7 19.2C14.8 16.5 23.2 18.2 30 23.2V50.2C23.2 45.2 14.8 43.5 7 44.6V19.2ZM13 24.4V28.6C17.4 29 21.5 30.1 25 32V27.8C21.5 25.9 17.4 24.8 13 24.4Z"
+      />
+      <path d="M7 48.6C15 48.3 23.2 50.6 30 55.4V58.4C23.2 53.6 15 51.3 7 51.6V48.6Z" />
+      <path
+        fillRule="evenodd"
+        d="M34 23.2C40.4 13.6 48.6 9 57 8.4C58.1 8.3 58.6 9 58.6 10.2V36.4C58.6 37.4 58 38 56.9 38.2C48.8 39.4 40.6 43.4 34 50.4V23.2ZM40.2 26.2V30.4C44.1 26.2 48.4 23.2 53.2 21.1V16.8C48.4 18.9 44.1 21.9 40.2 26.2Z"
+      />
+    </svg>
+  )
+}
+
+export function Brand({ small = false, subtitle = 'Study OS' }: { small?: boolean; subtitle?: string }) {
+  return (
+    <div className={`brand editorial-brand ${small ? 'brand-small' : ''}`}>
+      <AcademicMark className="brand-emblem" />
+      <div className="brand-wordmark">
+        <span className="brand-name">Academic</span>
+        <span className="brand-subtitle">{subtitle}</span>
       </div>
     </div>
   )

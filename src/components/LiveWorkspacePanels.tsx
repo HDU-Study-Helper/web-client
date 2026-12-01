@@ -128,42 +128,56 @@ export function LiveTodos({
   onSelect,
   brief = false,
   reminders = true,
+  filter = 'open',
 }: {
   resource: Resource<PublicTodo[]>
   onSelect: (todo: PublicTodo) => void
   brief?: boolean
   reminders?: boolean
+  filter?: 'open' | 'complete' | 'all'
 }) {
-  const open = resource.data
-    ?.filter((item) => item.status === 'open')
-    .sort(
-      (a, b) =>
+  const sorted = resource.data
+    ?.filter((item) => (filter === 'all' ? true : item.status === filter))
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'open' ? -1 : 1
+      return (
         (a.input.due_at ? Date.parse(a.input.due_at) : Infinity) -
-        (b.input.due_at ? Date.parse(b.input.due_at) : Infinity),
-    )
+        (b.input.due_at ? Date.parse(b.input.due_at) : Infinity)
+      )
+    })
   if (brief && !reminders) return <p>已隐藏本页待办提示，不影响已保存的通知或计划。</p>
+  const emptyText =
+    filter === 'complete'
+      ? '暂无已完成的公开待办。'
+      : filter === 'all'
+        ? '暂无公开待办。'
+        : '暂无未完成的公开待办。'
   return (
     <>
-      {brief && !!open?.length && (
+      {brief && !!sorted?.length && (
         <div className="brief-card">
           <h3>
-            <CircleAlert size={17} /> {open.length} 项未完成待办
+            <CircleAlert size={17} /> {sorted.length} 项未完成待办
           </h3>
           <p>显示当前账号公开待办，按已知截止时间排序。</p>
         </div>
       )}
-      <ResourceState resource={{ ...resource, data: open }} empty="暂无未完成的公开待办。" />
-      {open?.slice(0, brief ? 2 : undefined).map((item) => (
+      <ResourceState resource={{ ...resource, data: sorted }} empty={emptyText} />
+      {sorted?.slice(0, brief ? 2 : undefined).map((item) => (
         <button
           key={item.id}
           type="button"
-          className="companion-task"
+          className={`companion-task ${item.status === 'complete' ? 'is-complete' : ''}`}
           onClick={() => onSelect(item)}
         >
           <span>
             <strong>{item.input.title}</strong>
             <small>
-              {item.input.due_at ? `截止 ${localDateTime(item.input.due_at)}` : '未记录截止时间'}
+              {item.status === 'complete'
+                ? '已完成'
+                : item.input.due_at
+                  ? `截止 ${localDateTime(item.input.due_at)}`
+                  : '未记录截止时间'}
             </small>
           </span>
         </button>

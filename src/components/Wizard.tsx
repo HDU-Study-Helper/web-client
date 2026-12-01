@@ -132,6 +132,7 @@ export default function Wizard({
     return invalid ? <span className="field-error" id={`${field}-error`}>{invalid.message}</span> : null
   }
   const [success, setSuccess] = useState('')
+  const [onboardingNotice, setOnboardingNotice] = useState('')
   const [storageFailed, setStorageFailed] = useState(false)
   const [auth, setAuth] = useState<string>()
   const [groupDialog, setGroupDialog] = useState(false)
@@ -273,8 +274,27 @@ export default function Wizard({
           },
         })
       }
-      if (alive.current)
+      let nextOnboardingNotice = ''
+      try {
+        const status = await api<{ message?: string; refresh_paused?: boolean }>('/onboarding/complete', {
+          method: 'POST',
+          body: {
+            academic_year: draft.academicYear,
+            term: draft.term,
+          },
+        })
+        if (status?.message) {
+          nextOnboardingNotice = status.refresh_paused
+            ? `${status.message}（全局定时刷新当前保持暂停）`
+            : status.message
+        }
+      } catch {
+        /* Non-fatal so onboarding completion remains resilient against mock or older backends. */
+      }
+      if (alive.current) {
+        setOnboardingNotice(nextOnboardingNotice)
         setDraft((current) => ({ ...current, completed: true, importResult: result }))
+      }
     } catch (error) {
       if (alive.current) setError(errorMessage(error))
     } finally {
@@ -493,6 +513,11 @@ export default function Wizard({
                   <Notice>
                     本次更新有 {draft.importResult.retired_modifications.length}{' '}
                     条曾修改的旧安排失效，请在日程中核对修改历史。
+                  </Notice>
+                )}
+                {onboardingNotice && (
+                  <Notice>
+                    {onboardingNotice}
                   </Notice>
                 )}
                 <button className="button button-primary" onClick={onComplete}>

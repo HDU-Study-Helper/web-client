@@ -32,6 +32,14 @@ export type LiveChatMessage = {
   trace?: TurnTrace
 }
 
+export type ThreadSummary = {
+  thread_id: string
+  created_at: string
+  updated_at: string
+  title: string
+  turn_count: number
+}
+
 export type Question = {
   id: string
   type: 'CHOICE' | 'TEXT_INPUT' | 'CONFIRM'
@@ -79,6 +87,8 @@ type Submission = {
 type View = {
   messages: LiveChatMessage[]
   questions: Question[]
+  threads: ThreadSummary[]
+  activeThreadId?: string
   activeTrace?: TurnTrace
   busy: boolean
   error: string
@@ -90,6 +100,7 @@ type Session = {
   key: string
   controller: AbortController
   thread?: string
+  threads: ThreadSummary[]
   turns: Turn[]
   questions: Question[]
   activeTrace?: TurnTrace
@@ -107,6 +118,8 @@ type Session = {
 const emptyView: View = {
   messages: [],
   questions: [],
+  threads: [],
+  activeThreadId: undefined,
   activeTrace: undefined,
   busy: false,
   error: '',
@@ -179,9 +192,33 @@ function publish(session: Session) {
   if (pending && !matchingTurn(session.turns, pending)) {
     messages.push({ id: `${pending.id}:local`, role: 'user', text: pending.text })
   }
+  const mergedThreads = [...session.threads]
+  if (session.thread) {
+    const firstUserText =
+      session.turns.find((t) => t.kind === 'message')?.message || pending?.text || ''
+    const idx = mergedThreads.findIndex((t) => t.thread_id === session.thread)
+    const nowIso = new Date().toISOString()
+    if (idx >= 0) {
+      mergedThreads[idx] = {
+        ...mergedThreads[idx],
+        title: mergedThreads[idx].title || firstUserText,
+        turn_count: Math.max(mergedThreads[idx].turn_count, session.turns.length),
+      }
+    } else {
+      mergedThreads.unshift({
+        thread_id: session.thread,
+        created_at: nowIso,
+        updated_at: nowIso,
+        title: firstUserText,
+        turn_count: session.turns.length,
+      })
+    }
+  }
   session.publish({
     messages,
     questions: session.questions,
+    threads: mergedThreads,
+    activeThreadId: session.thread,
     activeTrace: session.activeTrace,
     busy: busy(session),
     error: session.error,
@@ -223,6 +260,31 @@ function setThread(session: Session, thread?: string) {
   storeThread(session.key, thread)
 }
 
+async function refreshThreadList(session: Session): Promise<void> {
+  if (!active(session)) return
+  try {
+    const res = await api<{ items?: ThreadSummary[] }>('/chat/threads', {
+      signal: session.controller.signal,
+      timeoutMs: readTimeout,
+    })
+    if (!active(session)) return
+    if (Array.isArray(res?.items)) {
+      session.threads = res.items
+      if (!session.thread && res.items.length > 0 && !session.writing && !session.pending) {
+        session.thread = res.items[0].thread_id
+        session.hydrated = false
+        storeThread(session.key, session.thread)
+        publish(session)
+        void refreshHistory(session)
+        return
+      }
+      publish(session)
+    }
+  } catch {
+    /* Non-fatal: thread list failure must never block active chat. */
+  }
+}
+
 async function createThread(session: Session) {
   const value = await api<{ thread_id: string }>('/chat/threads', {
     method: 'POST',
@@ -231,7 +293,14 @@ async function createThread(session: Session) {
   })
   if (!value?.thread_id || typeof value.thread_id !== 'string')
     throw new Error('服务未返回有效的会话。')
-  if (active(session)) setThread(session, value.thread_id)
+  if (active(session)) {
+    setThread(session, value.thread_id)
+    const nowIso = new Date().toISOString()
+    session.threads = [
+      { thread_id: value.thread_id, created_at: nowIso, updated_at: nowIso, title: '', turn_count: 0 },
+      ...session.threads.filter((t) => t.thread_id !== value.thread_id),
+    ]
+  }
   return value.thread_id
 }
 
@@ -404,6 +473,7 @@ async function submit(session: Session, pending: Submission) {
       session.activeTrace = undefined
       publish(session)
       if (session.pending) await refreshHistory(session)
+      void refreshThreadList(session)
     }
   }
 }
@@ -430,6 +500,7 @@ export function useLiveChat(
       key,
       controller: new AbortController(),
       thread,
+      threads: [],
       turns: [],
       questions: [],
       traces: {},
@@ -462,8 +533,11 @@ export function useLiveChat(
   }, [enabled, key])
 
   useEffect(() => {
-    if (open) void refresh()
-  }, [open, refresh])
+    if (!open) return
+    void refresh()
+    const session = sessionRef.current
+    if (enabled && session?.key === key) void refreshThreadList(session)
+  }, [open, refresh, enabled, key])
   const view = enabled && snapshot?.key === key ? snapshot.view : emptyView
 
   useEffect(() => {
@@ -540,6 +614,77 @@ export function useLiveChat(
     }
   }, [enabled, key])
 
-  const { messages, questions, activeTrace, busy: isBusy, error } = view
-  return { messages, questions, activeTrace, busy: isBusy, error, send, newThread, refresh }
+  const selectThread = useCallback(
+    (threadId: string) => {
+      const session = sessionRef.current
+      if (!enabled || !session || session.key !== key || session.writing || !threadId) return
+      if (session.thread === threadId && session.hydrated) return
+      session.revision++
+      session.loading = undefined
+      session.pending = undefined
+      session.error = ''
+      setThread(session, threadId)
+      session.hydrated = false
+      publish(session)
+      void refreshHistory(session)
+    },
+    [enabled, key],
+  )
+
+  const deleteThread = useCallback(
+    async (threadId: string): Promise<boolean> => {
+      const session = sessionRef.current
+      if (!enabled || !session || session.key !== key || session.writing || !threadId) return false
+      session.error = ''
+      try {
+        await api(chatPath(threadId), {
+          method: 'DELETE',
+          signal: session.controller.signal,
+          timeoutMs: readTimeout,
+        })
+        if (!active(session)) return false
+        session.threads = session.threads.filter((t) => t.thread_id !== threadId)
+        if (session.thread === threadId) {
+          session.revision++
+          session.loading = undefined
+          session.pending = undefined
+          const next = session.threads[0]?.thread_id
+          if (next) {
+            setThread(session, next)
+            session.hydrated = false
+            publish(session)
+            void refreshHistory(session)
+          } else {
+            setThread(session, undefined)
+            publish(session)
+          }
+        } else {
+          publish(session)
+        }
+        return true
+      } catch (error) {
+        if (!active(session)) return false
+        session.error = `无法删除会话：${errorMessage(error)}`
+        publish(session)
+        return false
+      }
+    },
+    [enabled, key],
+  )
+
+  const { messages, questions, threads, activeThreadId, activeTrace, busy: isBusy, error } = view
+  return {
+    messages,
+    questions,
+    threads,
+    activeThreadId,
+    activeTrace,
+    busy: isBusy,
+    error,
+    send,
+    newThread,
+    selectThread,
+    deleteThread,
+    refresh,
+  }
 }
